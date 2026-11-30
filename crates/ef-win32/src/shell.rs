@@ -153,7 +153,7 @@ impl Drop for NativeShell {
 
 #[cfg(windows)]
 mod windows_impl {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::ffi::c_void;
 
     use tokio::sync::mpsc;
@@ -173,7 +173,7 @@ mod windows_impl {
     use crate::Win32Error;
     use crate::hotkey::{HotkeyBinding, HotkeyKind, HotkeyRegistrationResult, windows_hotkey};
     use crate::overlays::windows_overlays::OverlayHost;
-    use crate::tray::windows_tray::{TrayIconHandle, WM_TRAY_CALLBACK};
+    use crate::tray::windows_tray::{self, TrayIconHandle, WM_TRAY_CALLBACK};
     use crate::tray::{ShellCopy, menu_ids};
 
     const WM_SHELL_WAKE: u32 = WM_APP + 20;
@@ -188,14 +188,27 @@ mod windows_impl {
         launch_at_login: bool,
         capture_hotkey: HotkeyBinding,
         nudge_hotkey: HotkeyBinding,
-        wakeup_msg: u32,
-        taskbar_created_msg: u32,
         tray: Option<TrayIconHandle>,
         overlays: OverlayHost,
+        menu_open: bool,
     }
 
     thread_local! {
         static SHELL_STATE: RefCell<Option<ShellThreadState>> = const { RefCell::new(None) };
+        static WAKEUP_MSG: Cell<u32> = const { Cell::new(0) };
+        static TASKBAR_CREATED_MSG: Cell<u32> = const { Cell::new(0) };
+    }
+
+    struct MenuOpenGuard;
+
+    impl Drop for MenuOpenGuard {
+        fn drop(&mut self) {
+            SHELL_STATE.with(|slot| {
+                if let Some(state) = slot.borrow_mut().as_mut() {
+                    state.menu_open = false;
+                }
+            });
+        }
     }
 
     pub(super) fn wake_pump(hwnd_raw: isize) {
@@ -229,8 +242,9 @@ mod windows_impl {
     }
 
     fn drain_commands() {
-        let mut should_close = false;
+        let mut commands = Vec::new();
         let mut target_hwnd = HWND::default();
+        let mut overlays = None;
 
         SHELL_STATE.with(|slot| {
             let mut borrow = slot.borrow_mut();
@@ -238,56 +252,93 @@ mod windows_impl {
                 return;
             };
             target_hwnd = state.hwnd;
+            overlays = Some(state.overlays);
             while let Ok(cmd) = state.cmd_rx.try_recv() {
-                match cmd {
-                    ShellCommand::ShowCapture => state.overlays.show_capture(),
-                    ShellCommand::ShowNudge { message } => {
-                        state.overlays.show_nudge(message.as_deref());
-                    }
-                    ShellCommand::UnlockNudgeFocus => state.overlays.unlock_nudge_focus(),
-                    ShellCommand::SetActivityPaused(paused) => {
-                        state.activity_paused = paused;
-                    }
-                    ShellCommand::SetLaunchAtLogin(enabled) => {
-                        state.launch_at_login = enabled;
-                    }
-                    ShellCommand::SetTheme(theme) => {
-                        state.overlays.apply_theme(theme);
-                    }
-                    ShellCommand::UpdateCopy(copy) => {
-                        state.copy = *copy;
-                        state.overlays.update_copy(&state.copy);
-                        if let Some(tray) = &state.tray {
-                            tray.update_tooltip(&state.copy);
+                commands.push(cmd);
+            }
+        });
+
+        let Some(overlays) = overlays else {
+            return;
+        };
+        let mut should_close = false;
+
+        // Process drained commands with zero `SHELL_STATE` borrow held so synchronous
+        // Win32 messages (e.g. `WM_ACTIVATEAPP`) cannot panic on re-entrant `borrow_mut()`.
+        for cmd in commands {
+            match cmd {
+                ShellCommand::ShowCapture => overlays.show_capture(),
+                ShellCommand::ShowNudge { message } => overlays.show_nudge(message.as_deref()),
+                ShellCommand::UnlockNudgeFocus => overlays.unlock_nudge_focus(),
+                ShellCommand::SetActivityPaused(paused) => {
+                    SHELL_STATE.with(|slot| {
+                        if let Some(state) = slot.borrow_mut().as_mut() {
+                            state.activity_paused = paused;
                         }
+                    });
+                }
+                ShellCommand::SetLaunchAtLogin(enabled) => {
+                    SHELL_STATE.with(|slot| {
+                        if let Some(state) = slot.borrow_mut().as_mut() {
+                            state.launch_at_login = enabled;
+                        }
+                    });
+                }
+                ShellCommand::SetTheme(theme) => overlays.apply_theme(theme),
+                ShellCommand::UpdateCopy(copy) => {
+                    let tray_ids = SHELL_STATE.with(|slot| {
+                        let mut borrow = slot.borrow_mut();
+                        let state = borrow.as_mut()?;
+                        state.copy = (*copy).clone();
+                        state.tray.as_ref().map(|t| (t.hwnd(), t.icon()))
+                    });
+                    overlays.update_copy(&copy);
+                    if let Some((tray_hwnd, tray_icon)) = tray_ids {
+                        windows_tray::update_tooltip_for(tray_hwnd, tray_icon, &copy);
                     }
-                    ShellCommand::RebindHotkey { kind, binding } => {
+                }
+                ShellCommand::RebindHotkey { kind, binding } => {
+                    let rebind_ctx = SHELL_STATE.with(|slot| {
+                        let borrow = slot.borrow();
+                        let state = borrow.as_ref()?;
                         let prev = match kind {
                             HotkeyKind::Capture => state.capture_hotkey.clone(),
                             HotkeyKind::FocusNudge => state.nudge_hotkey.clone(),
                         };
-                        windows_hotkey::unregister(state.hwnd, kind);
-                        let res = windows_hotkey::register(state.hwnd, kind, &binding);
+                        Some((prev, state.event_tx.clone()))
+                    });
+                    if let Some((prev, event_tx)) = rebind_ctx {
+                        windows_hotkey::unregister(target_hwnd, kind);
+                        let res = windows_hotkey::register(target_hwnd, kind, &binding);
                         match &res {
-                            HotkeyRegistrationResult::Registered(accepted) => match kind {
-                                HotkeyKind::Capture => state.capture_hotkey = accepted.clone(),
-                                HotkeyKind::FocusNudge => state.nudge_hotkey = accepted.clone(),
-                            },
+                            HotkeyRegistrationResult::Registered(accepted) => {
+                                SHELL_STATE.with(|slot| {
+                                    if let Some(state) = slot.borrow_mut().as_mut() {
+                                        match kind {
+                                            HotkeyKind::Capture => {
+                                                state.capture_hotkey = accepted.clone();
+                                            }
+                                            HotkeyKind::FocusNudge => {
+                                                state.nudge_hotkey = accepted.clone();
+                                            }
+                                        }
+                                    }
+                                });
+                            }
                             _ => {
                                 // Restore previous binding if rebind failed or conflicted.
-                                let _ = windows_hotkey::register(state.hwnd, kind, &prev);
+                                let _ = windows_hotkey::register(target_hwnd, kind, &prev);
                             }
                         }
-                        let _ = state
-                            .event_tx
-                            .try_send(ShellEvent::HotkeyRegistration { kind, result: res });
-                    }
-                    ShellCommand::Shutdown => {
-                        should_close = true;
+                        let ev = ShellEvent::HotkeyRegistration { kind, result: res };
+                        let _ = event_tx.try_send(ev);
                     }
                 }
+                ShellCommand::Shutdown => {
+                    should_close = true;
+                }
             }
-        });
+        }
 
         if should_close && !target_hwnd.is_invalid() {
             // SAFETY: Trigger clean shutdown of `VunShellMessageWindow` and overlays.
@@ -309,53 +360,93 @@ mod windows_impl {
         if msg == WM_HOTKEY {
             let id = i32::try_from(wparam.0).unwrap_or(0);
             if let Some(kind) = HotkeyKind::from_win32_id(id) {
-                SHELL_STATE.with(|slot| {
-                    if let Some(state) = slot.borrow().as_ref() {
-                        match kind {
-                            HotkeyKind::Capture => state.overlays.show_capture(),
-                            HotkeyKind::FocusNudge => state.overlays.unlock_nudge_focus(),
-                        }
-                        let _ = state.event_tx.try_send(ShellEvent::HotkeyPressed(kind));
-                    }
+                let ctx = SHELL_STATE.with(|slot| {
+                    slot.borrow()
+                        .as_ref()
+                        .map(|state| (state.overlays, state.event_tx.clone()))
                 });
+                if let Some((overlays, event_tx)) = ctx {
+                    match kind {
+                        HotkeyKind::Capture => overlays.show_capture(),
+                        HotkeyKind::FocusNudge => overlays.unlock_nudge_focus(),
+                    }
+                    let _ = event_tx.try_send(ShellEvent::HotkeyPressed(kind));
+                }
             }
             return LRESULT(0);
         }
 
         if msg == WM_TRAY_CALLBACK {
             let event_code = u32::try_from(lparam.0 & 0xFFFF).unwrap_or(0);
-            match event_code {
-                c if c == NIN_SELECT || c == NIN_KEYSELECT || c == WM_LBUTTONUP => {
-                    SHELL_STATE.with(|slot| {
-                        if let Some(state) = slot.borrow().as_ref() {
-                            let _ = state.event_tx.try_send(ShellEvent::TrayOpenWorkspace);
-                        }
-                    });
+            let is_left_click = [NIN_SELECT, NIN_KEYSELECT, WM_LBUTTONUP].contains(&event_code);
+            if is_left_click {
+                let open_tx = SHELL_STATE.with(|slot| {
+                    let borrow = slot.borrow();
+                    let state = borrow.as_ref()?;
+                    let is_v4 = state.tray.as_ref().is_some_and(TrayIconHandle::version4);
+                    let should_open = if is_v4 {
+                        event_code == NIN_SELECT || event_code == NIN_KEYSELECT
+                    } else {
+                        event_code == WM_LBUTTONUP
+                    };
+                    should_open.then(|| state.event_tx.clone())
+                });
+                if let Some(tx) = open_tx {
+                    let _ = tx.try_send(ShellEvent::TrayOpenWorkspace);
                 }
-                c if c == WM_CONTEXTMENU || c == WM_RBUTTONUP => {
-                    let chosen = SHELL_STATE.with(|slot| {
-                        let borrow = slot.borrow();
-                        let state = borrow.as_ref()?;
-                        let tray = state.tray.as_ref()?;
-                        let id = tray.show_context_menu(
-                            &state.copy,
-                            state.activity_paused,
-                            state.launch_at_login,
-                            &state.capture_hotkey,
-                        )?;
-                        Some((id, state.event_tx.clone()))
-                    });
-                    if let Some((cmd_id, tx)) = chosen {
+                return LRESULT(0);
+            }
+
+            if event_code == WM_CONTEXTMENU || event_code == WM_RBUTTONUP {
+                let menu_ctx = SHELL_STATE.with(|slot| {
+                    let mut borrow = slot.borrow_mut();
+                    let state = borrow.as_mut()?;
+                    let tray = state.tray.as_ref()?;
+                    let should_open = if tray.version4() {
+                        event_code == WM_CONTEXTMENU
+                    } else {
+                        event_code == WM_RBUTTONUP
+                    };
+                    if !should_open || state.menu_open {
+                        return None;
+                    }
+                    state.menu_open = true;
+                    Some((
+                        tray.hwnd(),
+                        state.copy.clone(),
+                        state.activity_paused,
+                        state.launch_at_login,
+                        state.capture_hotkey.clone(),
+                        state.overlays,
+                        state.event_tx.clone(),
+                    ))
+                });
+                if let Some((
+                    tray_hwnd,
+                    copy,
+                    activity_paused,
+                    launch_at_login,
+                    capture_hotkey,
+                    overlays,
+                    tx,
+                )) = menu_ctx
+                {
+                    let _menu_guard = MenuOpenGuard;
+                    let chosen = windows_tray::show_context_menu_for(
+                        tray_hwnd,
+                        &copy,
+                        activity_paused,
+                        launch_at_login,
+                        &capture_hotkey,
+                    );
+                    drop(_menu_guard);
+                    if let Some(cmd_id) = chosen {
                         match cmd_id {
                             menu_ids::OPEN_WORKSPACE => {
                                 let _ = tx.try_send(ShellEvent::TrayOpenWorkspace);
                             }
                             menu_ids::QUICK_CAPTURE => {
-                                SHELL_STATE.with(|slot| {
-                                    if let Some(state) = slot.borrow().as_ref() {
-                                        state.overlays.show_capture();
-                                    }
-                                });
+                                overlays.show_capture();
                                 let _ = tx.try_send(ShellEvent::TrayQuickCapture);
                             }
                             menu_ids::TOGGLE_ACTIVITY => {
@@ -374,44 +465,52 @@ mod windows_impl {
                         }
                     }
                 }
-                _ => {}
+                return LRESULT(0);
             }
             return LRESULT(0);
         }
 
-        let handled_custom = SHELL_STATE.with(|slot| {
-            let mut borrow = slot.borrow_mut();
-            let Some(state) = borrow.as_mut() else {
-                return false;
-            };
-            if state.wakeup_msg != 0 && msg == state.wakeup_msg {
-                let _ = state
-                    .event_tx
-                    .try_send(ShellEvent::WakeupFromSecondInstance);
-                return true;
+        let wakeup_msg = WAKEUP_MSG.with(Cell::get);
+        if wakeup_msg != 0 && msg == wakeup_msg {
+            let tx = SHELL_STATE.with(|slot| slot.borrow().as_ref().map(|s| s.event_tx.clone()));
+            if let Some(tx) = tx {
+                let _ = tx.try_send(ShellEvent::WakeupFromSecondInstance);
             }
-            if state.taskbar_created_msg != 0 && msg == state.taskbar_created_msg {
-                if let Some(tray) = &state.tray {
-                    tray.add_or_reinstall(&state.copy);
-                }
-                return true;
+            return LRESULT(0);
+        }
+
+        let taskbar_msg = TASKBAR_CREATED_MSG.with(Cell::get);
+        if taskbar_msg != 0 && msg == taskbar_msg {
+            let tray_ctx = SHELL_STATE.with(|slot| {
+                let borrow = slot.borrow();
+                let state = borrow.as_ref()?;
+                let tray = state.tray.as_ref()?;
+                Some((tray.hwnd(), tray.icon(), state.copy.clone()))
+            });
+            if let Some((tray_hwnd, tray_icon, copy)) = tray_ctx {
+                let v4 = windows_tray::add_or_reinstall_for(tray_hwnd, tray_icon, &copy);
+                SHELL_STATE.with(|slot| {
+                    if let Some(state) = slot.borrow_mut().as_mut()
+                        && let Some(tray) = state.tray.as_mut()
+                    {
+                        tray.set_version4(v4);
+                    }
+                });
             }
-            false
-        });
-        if handled_custom {
             return LRESULT(0);
         }
 
         match msg {
             WM_CLOSE => {
-                SHELL_STATE.with(|slot| {
-                    if let Some(mut state) = slot.borrow_mut().take() {
-                        windows_hotkey::unregister(state.hwnd, HotkeyKind::Capture);
-                        windows_hotkey::unregister(state.hwnd, HotkeyKind::FocusNudge);
-                        state.tray.take();
-                        state.overlays.destroy();
-                    }
-                });
+                WAKEUP_MSG.with(|c| c.set(0));
+                TASKBAR_CREATED_MSG.with(|c| c.set(0));
+                let taken = SHELL_STATE.with(|slot| slot.borrow_mut().take());
+                if let Some(mut state) = taken {
+                    windows_hotkey::unregister(state.hwnd, HotkeyKind::Capture);
+                    windows_hotkey::unregister(state.hwnd, HotkeyKind::FocusNudge);
+                    state.tray.take();
+                    state.overlays.destroy();
+                }
                 // SAFETY: Destroy `VunShellMessageWindow`.
                 let _ = unsafe { DestroyWindow(hwnd) };
                 LRESULT(0)
@@ -525,6 +624,8 @@ mod windows_impl {
         let taskbar_created_msg =
             unsafe { RegisterWindowMessageW(PCWSTR::from_raw(taskbar_w.as_ptr())) };
 
+        WAKEUP_MSG.with(|c| c.set(wakeup_msg));
+        TASKBAR_CREATED_MSG.with(|c| c.set(taskbar_created_msg));
         SHELL_STATE.with(|slot| {
             *slot.borrow_mut() = Some(ShellThreadState {
                 hwnd,
@@ -535,10 +636,9 @@ mod windows_impl {
                 launch_at_login: config.launch_at_login,
                 capture_hotkey: config.capture_hotkey,
                 nudge_hotkey: config.nudge_hotkey,
-                wakeup_msg,
-                taskbar_created_msg,
                 tray: Some(tray),
                 overlays,
+                menu_open: false,
             });
         });
 
@@ -558,6 +658,8 @@ mod windows_impl {
             }
         }
 
+        WAKEUP_MSG.with(|c| c.set(0));
+        TASKBAR_CREATED_MSG.with(|c| c.set(0));
         SHELL_STATE.with(|slot| {
             *slot.borrow_mut() = None;
         });
@@ -565,5 +667,62 @@ mod windows_impl {
             // SAFETY: Balanced `CoUninitialize`.
             unsafe { CoUninitialize() };
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::ffi::c_void;
+
+    use tokio::sync::mpsc;
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_ACTIVATEAPP, WM_HOTKEY};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn shell_handles_hotkey_and_synchronous_activateapp_without_reentrancy_panic() {
+        let (tx, mut rx) = mpsc::channel(SHELL_EVENT_CHANNEL_CAPACITY);
+        let shell = NativeShell::start(
+            NativeShellConfig {
+                theme: ThemeId::StandardLight,
+                copy: ShellCopy::default(),
+                capture_hotkey: HotkeyBinding::default_capture(),
+                nudge_hotkey: HotkeyBinding::default_focus_nudge(),
+                activity_paused: false,
+                launch_at_login: false,
+                wakeup_window_class: "VunTestShellReentrancy".to_string(),
+                wakeup_message_name: "VunTestWakeupReentrancy".to_string(),
+            },
+            tx,
+        )
+        .expect("start native shell");
+
+        let hwnd = HWND(shell.hwnd_raw as *mut c_void);
+        // SAFETY: Dispatching `WM_HOTKEY` and `WM_ACTIVATEAPP` to our owned test shell window.
+        unsafe {
+            let _ = SendMessageW(
+                hwnd,
+                WM_HOTKEY,
+                WPARAM(HotkeyKind::Capture.win32_id() as usize),
+                LPARAM(0),
+            );
+            let _ = SendMessageW(hwnd, WM_ACTIVATEAPP, WPARAM(1), LPARAM(0));
+        }
+
+        let mut saw_capture_shown = false;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv()).await
+        {
+            if matches!(ev, ShellEvent::CaptureShown { .. }) {
+                saw_capture_shown = true;
+                break;
+            }
+        }
+        assert!(saw_capture_shown, "expected CaptureShown from WM_HOTKEY");
+
+        shell.send(ShellCommand::ShowNudge { message: None }).expect("show nudge");
+        shell.send(ShellCommand::UnlockNudgeFocus).expect("unlock nudge");
+        shell.shutdown();
     }
 }

@@ -102,121 +102,141 @@ pub(crate) mod windows_tray {
         unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default()
     }
 
+    fn build_nid(hwnd: HWND, icon: HICON, copy: &ShellCopy) -> NOTIFYICONDATAW {
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: u32::try_from(std::mem::size_of::<NOTIFYICONDATAW>()).unwrap_or(976),
+            hWnd: hwnd,
+            uID: TRAY_ICON_ID,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
+            uCallbackMessage: WM_TRAY_CALLBACK,
+            hIcon: icon,
+            ..Default::default()
+        };
+        copy_wide_trunc(&mut nid.szTip, &copy.tray_tooltip);
+        nid
+    }
+
+    pub(crate) fn add_or_reinstall_for(hwnd: HWND, icon: HICON, copy: &ShellCopy) -> bool {
+        let mut nid = build_nid(hwnd, icon, copy);
+        // SAFETY: `nid.cbSize` is initialized and `hwnd` is valid.
+        let _ = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
+        nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        // SAFETY: Set `NOTIFYICON_VERSION_4` so `NIN_SELECT`/`NIN_KEYSELECT`/`WM_CONTEXTMENU` fire.
+        unsafe { Shell_NotifyIconW(NIM_SETVERSION, &nid) }.as_bool()
+    }
+
+    pub(crate) fn update_tooltip_for(hwnd: HWND, icon: HICON, copy: &ShellCopy) {
+        let nid = build_nid(hwnd, icon, copy);
+        // SAFETY: `nid` holds updated `szTip`.
+        let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
+    }
+
+    pub(crate) fn show_context_menu_for(
+        hwnd: HWND,
+        copy: &ShellCopy,
+        activity_paused: bool,
+        launch_at_login: bool,
+        capture_hotkey: &HotkeyBinding,
+    ) -> Option<u32> {
+        // SAFETY: Creating a transient Win32 popup menu.
+        let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
+            return None;
+        };
+
+        let append_str = |id: u32, label: &str, checked: bool| {
+            let mut flags = MF_STRING;
+            if checked {
+                flags |= MF_CHECKED;
+            } else {
+                flags |= MF_UNCHECKED;
+            }
+            let wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+            // SAFETY: `menu` is valid and `wide` is NUL-terminated UTF-16.
+            let _ = unsafe {
+                AppendMenuW(menu, flags, id as usize, PCWSTR::from_raw(wide.as_ptr()))
+            };
+        };
+
+        append_str(menu_ids::OPEN_WORKSPACE, &copy.tray_open_workspace, false);
+        let capture_label = format!("{} ({capture_hotkey})", copy.tray_capture);
+        append_str(menu_ids::QUICK_CAPTURE, &capture_label, false);
+
+        let activity_label = if activity_paused {
+            &copy.tray_resume_activity
+        } else {
+            &copy.tray_pause_activity
+        };
+        append_str(menu_ids::TOGGLE_ACTIVITY, activity_label, activity_paused);
+        append_str(
+            menu_ids::TOGGLE_LAUNCH_AT_LOGIN,
+            &copy.tray_launch_at_login,
+            launch_at_login,
+        );
+        append_str(menu_ids::OPEN_SETTINGS, &copy.tray_settings, false);
+
+        // SAFETY: Appending separator before Exit.
+        let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
+        append_str(menu_ids::EXIT_APP, &copy.tray_exit, false);
+
+        let mut pt = POINT::default();
+        // SAFETY: Querying cursor screen position for menu anchor.
+        let _ = unsafe { GetCursorPos(&mut pt) };
+        // SAFETY: Win32 tray menu requirement so clicking outside dismisses the popup menu.
+        let _ = unsafe { SetForegroundWindow(hwnd) };
+        // SAFETY: Blocking popup menu returning the chosen command ID via `TPM_RETURNCMD`.
+        let cmd = unsafe {
+            TrackPopupMenuEx(
+                menu,
+                (TPM_RIGHTBUTTON | TPM_RETURNCMD).0,
+                pt.x,
+                pt.y,
+                hwnd,
+                None,
+            )
+        };
+        // SAFETY: Required after `TrackPopupMenuEx` per MSDN tray guidelines.
+        let _ = unsafe { PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0)) };
+        // SAFETY: Always destroy transient `HMENU`.
+        let _ = unsafe { DestroyMenu(menu) };
+
+        if cmd.0 > 0 {
+            u32::try_from(cmd.0).ok()
+        } else {
+            None
+        }
+    }
+
     pub(crate) struct TrayIconHandle {
         hwnd: HWND,
         icon: HICON,
+        version4: bool,
     }
 
     impl TrayIconHandle {
         pub(crate) fn install(hwnd: HWND, copy: &ShellCopy) -> Self {
             let icon = load_app_icon();
-            let this = Self { hwnd, icon };
-            this.add_or_reinstall(copy);
-            this
-        }
-
-        pub(crate) fn add_or_reinstall(&self, copy: &ShellCopy) {
-            let mut nid = self.base_nid(copy);
-            // SAFETY: `nid.cbSize` is initialized and `self.hwnd` is valid.
-            let _ = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
-            nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-            // SAFETY: Set `NOTIFYICON_VERSION_4` so `NIN_SELECT`/`NIN_KEYSELECT`/`WM_CONTEXTMENU` fire.
-            let _ = unsafe { Shell_NotifyIconW(NIM_SETVERSION, &nid) };
-        }
-
-        pub(crate) fn update_tooltip(&self, copy: &ShellCopy) {
-            let nid = self.base_nid(copy);
-            // SAFETY: `nid` holds updated `szTip`.
-            let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
-        }
-
-        fn base_nid(&self, copy: &ShellCopy) -> NOTIFYICONDATAW {
-            let mut nid = NOTIFYICONDATAW {
-                cbSize: u32::try_from(std::mem::size_of::<NOTIFYICONDATAW>()).unwrap_or(976),
-                hWnd: self.hwnd,
-                uID: TRAY_ICON_ID,
-                uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
-                uCallbackMessage: WM_TRAY_CALLBACK,
-                hIcon: self.icon,
-                ..Default::default()
-            };
-            copy_wide_trunc(&mut nid.szTip, &copy.tray_tooltip);
-            nid
-        }
-
-        pub(crate) fn show_context_menu(
-            &self,
-            copy: &ShellCopy,
-            activity_paused: bool,
-            launch_at_login: bool,
-            capture_hotkey: &HotkeyBinding,
-        ) -> Option<u32> {
-            // SAFETY: Creating a transient Win32 popup menu.
-            let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
-                return None;
-            };
-
-            let append_str = |id: u32, label: &str, checked: bool| {
-                let mut flags = MF_STRING;
-                if checked {
-                    flags |= MF_CHECKED;
-                } else {
-                    flags |= MF_UNCHECKED;
-                }
-                let wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
-                // SAFETY: `menu` is valid and `wide` is NUL-terminated UTF-16.
-                let _ = unsafe {
-                    AppendMenuW(menu, flags, id as usize, PCWSTR::from_raw(wide.as_ptr()))
-                };
-            };
-
-            append_str(menu_ids::OPEN_WORKSPACE, &copy.tray_open_workspace, false);
-            let capture_label = format!("{} ({capture_hotkey})", copy.tray_capture);
-            append_str(menu_ids::QUICK_CAPTURE, &capture_label, false);
-
-            let activity_label = if activity_paused {
-                &copy.tray_resume_activity
-            } else {
-                &copy.tray_pause_activity
-            };
-            append_str(menu_ids::TOGGLE_ACTIVITY, activity_label, activity_paused);
-            append_str(
-                menu_ids::TOGGLE_LAUNCH_AT_LOGIN,
-                &copy.tray_launch_at_login,
-                launch_at_login,
-            );
-            append_str(menu_ids::OPEN_SETTINGS, &copy.tray_settings, false);
-
-            // SAFETY: Appending separator before Exit.
-            let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
-            append_str(menu_ids::EXIT_APP, &copy.tray_exit, false);
-
-            let mut pt = POINT::default();
-            // SAFETY: Querying cursor screen position for menu anchor.
-            let _ = unsafe { GetCursorPos(&mut pt) };
-            // SAFETY: Win32 tray menu requirement so clicking outside dismisses the popup menu.
-            let _ = unsafe { SetForegroundWindow(self.hwnd) };
-            // SAFETY: Blocking popup menu returning the chosen command ID via `TPM_RETURNCMD`.
-            let cmd = unsafe {
-                TrackPopupMenuEx(
-                    menu,
-                    (TPM_RIGHTBUTTON | TPM_RETURNCMD).0,
-                    pt.x,
-                    pt.y,
-                    self.hwnd,
-                    None,
-                )
-            };
-            // SAFETY: Required after `TrackPopupMenuEx` per MSDN tray guidelines.
-            let _ = unsafe { PostMessageW(self.hwnd, WM_NULL, WPARAM(0), LPARAM(0)) };
-            // SAFETY: Always destroy transient `HMENU`.
-            let _ = unsafe { DestroyMenu(menu) };
-
-            if cmd.0 > 0 {
-                u32::try_from(cmd.0).ok()
-            } else {
-                None
+            let version4 = add_or_reinstall_for(hwnd, icon, copy);
+            Self {
+                hwnd,
+                icon,
+                version4,
             }
+        }
+
+        pub(crate) fn hwnd(&self) -> HWND {
+            self.hwnd
+        }
+
+        pub(crate) fn icon(&self) -> HICON {
+            self.icon
+        }
+
+        pub(crate) fn version4(&self) -> bool {
+            self.version4
+        }
+
+        pub(crate) fn set_version4(&mut self, version4: bool) {
+            self.version4 = version4;
         }
     }
 

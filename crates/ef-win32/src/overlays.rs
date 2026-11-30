@@ -17,19 +17,21 @@ pub(crate) mod windows_overlays {
     };
     use windows::Win32::UI::Controls::RichEdit::{EM_SETBKGNDCOLOR, ENM_NONE, MSFTEDIT_CLASS};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, SetFocus, VK_ESCAPE, VK_RETURN, VK_SHIFT,
+        GetKeyState, SetFocus, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB,
+        VK_UP,
     };
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         BN_CLICKED, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DestroyWindow, ES_AUTOVSCROLL,
         ES_MULTILINE, ES_WANTRETURN, EVENT_OBJECT_LIVEREGIONCHANGED, GWL_EXSTYLE, GWLP_USERDATA,
         GetClientRect, GetForegroundWindow, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, IsWindow,
-        LoadCursorW, OBJID_CLIENT, RegisterClassExW, SW_HIDE, SW_SHOW, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow,
-        SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
-        WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-        WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WM_SETFONT, WM_SETTEXT, WNDCLASSEXW, WS_CHILD,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+        IsWindowVisible, LoadCursorW, OBJID_CLIENT, RegisterClassExW, SW_HIDE, SW_SHOW,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW,
+        SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+        WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY,
+        WM_DPICHANGED, WM_ERASEBKGND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WM_SETFONT,
+        WM_SETTEXT, WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_POPUP, WS_TABSTOP, WS_VISIBLE,
     };
     use windows::core::PCWSTR;
 
@@ -44,6 +46,8 @@ pub(crate) mod windows_overlays {
     const CAPTURE_CLASS: &str = "VunCaptureOverlayWindow\0";
     const NUDGE_CLASS: &str = "VunNudgeOverlayWindow\0";
     const RICHEDIT_SUBCLASS_ID: usize = 1;
+    const NUDGE_SHRINK_SUBCLASS_ID: usize = 2;
+    const NUDGE_DISMISS_SUBCLASS_ID: usize = 3;
     const BTN_SHRINK_ID: usize = 201;
     const BTN_NOT_NOW_ID: usize = 202;
 
@@ -204,17 +208,25 @@ pub(crate) mod windows_overlays {
             let started = Instant::now();
             // SAFETY: Record prior foreground window BEFORE showing F1 (`PHASE-02` §4).
             let prior = unsafe { GetForegroundWindow() };
-            if !prior.is_invalid() && prior != self.hwnd && prior != self.edit_hwnd {
+            if !prior.is_invalid()
+                && prior != self.hwnd
+                && prior != self.edit_hwnd
+                && unsafe { IsWindowVisible(prior) }.as_bool()
+            {
                 self.saved_foreground = Some(prior);
             }
             let monitor = monitor_for_cursor();
             let rect = compute_capture_rect(monitor);
             self.layout(rect, monitor.dpi);
+            self.visible = true;
+            let hwnd = self.hwnd;
+            let edit_hwnd = self.edit_hwnd;
+            let event_tx = self.event_tx.clone();
 
             // SAFETY: Position, show, and explicitly take keyboard focus (`WS_EX_TOOLWINDOW` only).
             unsafe {
                 let _ = SetWindowPos(
-                    self.hwnd,
+                    hwnd,
                     HWND_TOPMOST,
                     rect.left,
                     rect.top,
@@ -222,18 +234,17 @@ pub(crate) mod windows_overlays {
                     rect.height(),
                     SWP_SHOWWINDOW,
                 );
-                let _ = ShowWindow(self.hwnd, SW_SHOW);
-                let _ = SetForegroundWindow(self.hwnd);
-                let _ = SetFocus(self.edit_hwnd);
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(hwnd);
+                let _ = SetFocus(edit_hwnd);
             }
-            self.visible = true;
             let wake_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             tracing::info!(
                 wake_latency_ms = wake_ms,
                 dpi = monitor.dpi,
                 "F1 capture overlay shown"
             );
-            let _ = self.event_tx.try_send(ShellEvent::CaptureShown {
+            let _ = event_tx.try_send(ShellEvent::CaptureShown {
                 wake_latency_ms: wake_ms,
             });
         }
@@ -242,8 +253,14 @@ pub(crate) mod windows_overlays {
             if !self.visible {
                 return;
             }
+            self.visible = false;
+            let hwnd = self.hwnd;
+            let edit_hwnd = self.edit_hwnd;
+            let saved_fg = self.saved_foreground.take();
+            let event_tx = self.event_tx.clone();
+
             let text = if submit {
-                read_hwnd_text(self.edit_hwnd).trim().to_string()
+                read_hwnd_text(edit_hwnd).trim().to_string()
             } else {
                 String::new()
             };
@@ -253,7 +270,7 @@ pub(crate) mod windows_overlays {
             // SAFETY: Clearing RichEdit text buffer.
             unsafe {
                 SendMessageW(
-                    self.edit_hwnd,
+                    edit_hwnd,
                     WM_SETTEXT,
                     WPARAM(0),
                     LPARAM(empty.as_ptr() as isize),
@@ -262,7 +279,7 @@ pub(crate) mod windows_overlays {
 
             // CRITICAL INVARIANT (`PHASE-02` §4): Call `SetForegroundWindow(saved_hwnd)`
             // *while the overlay is still foreground*, then hide!
-            if let Some(saved) = self.saved_foreground.take()
+            if let Some(saved) = saved_fg
                 && !saved.is_invalid()
                 && unsafe { IsWindow(saved) }.as_bool()
             {
@@ -270,15 +287,12 @@ pub(crate) mod windows_overlays {
                 let _ = unsafe { SetForegroundWindow(saved) };
             }
             // SAFETY: Hide pre-created F1 overlay back into standby.
-            let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
-            self.visible = false;
+            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
 
             if submit && !text.is_empty() {
-                let _ = self
-                    .event_tx
-                    .try_send(ShellEvent::CaptureSubmitted { text });
+                let _ = event_tx.try_send(ShellEvent::CaptureSubmitted { text });
             } else {
-                let _ = self.event_tx.try_send(ShellEvent::CaptureDismissed);
+                let _ = event_tx.try_send(ShellEvent::CaptureDismissed);
             }
         }
     }
@@ -525,11 +539,15 @@ pub(crate) mod windows_overlays {
             let monitor = monitor_for_cursor();
             let rect = compute_nudge_rect(monitor);
             self.layout(rect, monitor.dpi);
+            self.visible = true;
+            let hwnd = self.hwnd;
+            let label_hwnd = self.label_hwnd;
+            let event_tx = self.event_tx.clone();
 
             // SAFETY: Show with `SWP_NOACTIVATE` so focus NEVER moves from user's active window.
             unsafe {
                 let _ = SetWindowPos(
-                    self.hwnd,
+                    hwnd,
                     HWND_TOPMOST,
                     rect.left,
                     rect.top,
@@ -537,15 +555,9 @@ pub(crate) mod windows_overlays {
                     rect.height(),
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
-                NotifyWinEvent(
-                    EVENT_OBJECT_LIVEREGIONCHANGED,
-                    self.label_hwnd,
-                    OBJID_CLIENT.0,
-                    0,
-                );
+                NotifyWinEvent(EVENT_OBJECT_LIVEREGIONCHANGED, label_hwnd, OBJID_CLIENT.0, 0);
             }
-            self.visible = true;
-            let _ = self.event_tx.try_send(ShellEvent::NudgeShown);
+            let _ = event_tx.try_send(ShellEvent::NudgeShown);
         }
 
         fn unlock_focus(&mut self) {
@@ -553,39 +565,46 @@ pub(crate) mod windows_overlays {
                 return;
             }
             self.ensure_noactivate_flag(false);
+            let hwnd = self.hwnd;
+            let shrink_btn_hwnd = self.shrink_btn_hwnd;
+            let event_tx = self.event_tx.clone();
             // SAFETY: Explicitly focus the first action button via the accessibility shortcut (`PHASE-02` §5).
             unsafe {
-                let _ = SetForegroundWindow(self.hwnd);
-                let _ = SetFocus(self.shrink_btn_hwnd);
+                let _ = SetForegroundWindow(hwnd);
+                let _ = SetFocus(shrink_btn_hwnd);
             }
-            let _ = self.event_tx.try_send(ShellEvent::NudgeFocusUnlocked);
+            let _ = event_tx.try_send(ShellEvent::NudgeFocusUnlocked);
         }
 
         fn dismiss(&mut self, action: &str) {
             if !self.visible {
                 return;
             }
-            self.ensure_noactivate_flag(true);
-            // SAFETY: Hide F7 back into standby.
-            let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
             self.visible = false;
-            let _ = self.event_tx.try_send(ShellEvent::NudgeDismissed {
+            self.ensure_noactivate_flag(true);
+            let hwnd = self.hwnd;
+            let event_tx = self.event_tx.clone();
+            // SAFETY: Hide F7 back into standby.
+            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            let _ = event_tx.try_send(ShellEvent::NudgeDismissed {
                 action: action.to_string(),
             });
         }
 
         fn ensure_noactivate_flag(&mut self, noactivate: bool) {
+            let hwnd = self.hwnd;
+            self.focus_unlocked = !noactivate;
             // SAFETY: Updating `GWL_EXSTYLE` on owned F7 window.
             unsafe {
-                let current = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as usize;
+                let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as usize;
                 let updated = if noactivate {
                     current | (WS_EX_NOACTIVATE.0 as usize)
                 } else {
                     current & !(WS_EX_NOACTIVATE.0 as usize)
                 };
-                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, updated as isize);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, updated as isize);
                 let _ = SetWindowPos(
-                    self.hwnd,
+                    hwnd,
                     None,
                     0,
                     0,
@@ -594,14 +613,27 @@ pub(crate) mod windows_overlays {
                     SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 );
             }
-            self.focus_unlocked = !noactivate;
         }
     }
 
     impl Drop for NudgeState {
         fn drop(&mut self) {
-            // SAFETY: Free owned GDI resources.
+            // SAFETY: Remove button subclasses and free owned GDI resources.
             unsafe {
+                if !self.shrink_btn_hwnd.is_invalid() {
+                    let _ = RemoveWindowSubclass(
+                        self.shrink_btn_hwnd,
+                        Some(nudge_btn_subclass_proc),
+                        NUDGE_SHRINK_SUBCLASS_ID,
+                    );
+                }
+                if !self.dismiss_btn_hwnd.is_invalid() {
+                    let _ = RemoveWindowSubclass(
+                        self.dismiss_btn_hwnd,
+                        Some(nudge_btn_subclass_proc),
+                        NUDGE_DISMISS_SUBCLASS_ID,
+                    );
+                }
                 if !self.bg_brush.is_invalid() {
                     let _ = DeleteObject(HGDIOBJ(self.bg_brush.0));
                 }
@@ -613,6 +645,56 @@ pub(crate) mod windows_overlays {
                 }
             }
         }
+    }
+
+    unsafe extern "system" fn nudge_btn_subclass_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _uid_subclass: usize,
+        dw_ref_data: usize,
+    ) -> LRESULT {
+        if msg == WM_KEYDOWN && dw_ref_data != 0 {
+            let parent = HWND(dw_ref_data as *mut c_void);
+            // SAFETY: `parent` is `nudge_hwnd`; `GWLP_USERDATA` is cleared on `WM_DESTROY`.
+            let ptr = unsafe { GetWindowLongPtrW(parent, GWLP_USERDATA) } as *mut NudgeState;
+            if !ptr.is_null() {
+                let vk = u16::try_from(wparam.0).unwrap_or(0);
+                if vk == VK_ESCAPE.0 {
+                    // SAFETY: `ptr` points to live `NudgeState` on the shell thread.
+                    unsafe { (&mut *ptr).dismiss("escape") };
+                    return LRESULT(0);
+                }
+                if vk == VK_RETURN.0 {
+                    // SAFETY: `ptr` points to live `NudgeState` on the shell thread.
+                    let state = unsafe { &mut *ptr };
+                    if hwnd == state.shrink_btn_hwnd {
+                        state.dismiss("shrink_step");
+                        return LRESULT(0);
+                    }
+                    if hwnd == state.dismiss_btn_hwnd {
+                        state.dismiss("not_now");
+                        return LRESULT(0);
+                    }
+                }
+                if [VK_TAB.0, VK_LEFT.0, VK_RIGHT.0, VK_UP.0, VK_DOWN.0].contains(&vk) {
+                    // SAFETY: Toggle focus between the two F7 action buttons.
+                    let state = unsafe { &*ptr };
+                    let next = if hwnd == state.shrink_btn_hwnd {
+                        state.dismiss_btn_hwnd
+                    } else {
+                        state.shrink_btn_hwnd
+                    };
+                    if !next.is_invalid() {
+                        let _ = unsafe { SetFocus(next) };
+                    }
+                    return LRESULT(0);
+                }
+            }
+        }
+        // SAFETY: Forward unhandled messages (including Space click and UIA) to standard BUTTON proc.
+        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
     }
 
     unsafe extern "system" fn nudge_wnd_proc(
@@ -719,6 +801,7 @@ pub(crate) mod windows_overlays {
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 
+    #[derive(Clone, Copy)]
     pub(crate) struct OverlayHost {
         capture_hwnd: HWND,
         nudge_hwnd: HWND,
@@ -988,8 +1071,22 @@ pub(crate) mod windows_overlays {
             nudge_state.apply_theme(theme);
             nudge_state.layout(nudge_rect, monitor.dpi);
             let nudge_ptr = Box::into_raw(nudge_state);
-            // SAFETY: Attach `NudgeState` to `nudge_hwnd`.
-            unsafe { SetWindowLongPtrW(nudge_hwnd, GWLP_USERDATA, nudge_ptr as isize) };
+            // SAFETY: Attach `NudgeState` to `nudge_hwnd` and subclass action buttons for Tab/Enter/Esc.
+            unsafe {
+                SetWindowLongPtrW(nudge_hwnd, GWLP_USERDATA, nudge_ptr as isize);
+                let _ = SetWindowSubclass(
+                    nudge_shrink_hwnd,
+                    Some(nudge_btn_subclass_proc),
+                    NUDGE_SHRINK_SUBCLASS_ID,
+                    nudge_hwnd.0 as usize,
+                );
+                let _ = SetWindowSubclass(
+                    nudge_not_now_hwnd,
+                    Some(nudge_btn_subclass_proc),
+                    NUDGE_DISMISS_SUBCLASS_ID,
+                    nudge_hwnd.0 as usize,
+                );
+            }
 
             Ok(Self {
                 capture_hwnd,

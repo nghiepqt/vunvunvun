@@ -257,6 +257,7 @@ mod windows_impl {
                         Event::UserEvent(cmd) => match cmd {
                             WorkspaceCommand::Open(route) => {
                                 if let Some(current) = &active {
+                                    current.window.set_minimized(false);
                                     current.window.set_focus();
                                     let _ = event_tx.try_send(WorkspaceEvent::Opened);
                                     return;

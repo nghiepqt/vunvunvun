@@ -58,3 +58,4 @@ native/llama-server/*.dll
 resources/onnx/*.onnx
 resources/onnx/*.bin
 *.gguf
+test_win/
