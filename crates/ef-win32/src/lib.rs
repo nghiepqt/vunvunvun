@@ -4,6 +4,7 @@ pub mod activity;
 pub mod dpi;
 pub mod error;
 pub mod hotkey;
+pub mod image_capture;
 pub mod job_object;
 pub mod overlays;
 pub mod palette;
@@ -29,14 +30,16 @@ pub use dpi::{
 };
 pub use error::Win32Error;
 pub use hotkey::{HotkeyBinding, HotkeyKind, HotkeyRegistrationResult};
+pub use image_capture::CapturedImage;
 pub use job_object::JobObject;
 pub use palette::{
-    OverlayColors, RgbColor, ThemeId, is_high_contrast_enabled, is_system_dark_mode,
-    load_theme_colors,
+    OverlayColors, RgbColor, ThemeId, is_high_contrast_enabled, is_reduced_motion_enabled,
+    is_system_dark_mode, load_theme_colors,
 };
 pub use secrets::{DbKey, KeyStoreError, get_or_create_db_key};
 pub use shell::{
-    NativeShell, NativeShellConfig, SHELL_EVENT_CHANNEL_CAPACITY, ShellCommand, ShellEvent,
+    CaptureFeedbackStyle, NativeShell, NativeShellConfig, SHELL_EVENT_CHANNEL_CAPACITY,
+    ShellCommand, ShellEvent,
 };
 pub use single_instance::{
     DEFAULT_SINGLE_INSTANCE_MUTEX, DEFAULT_WAKEUP_MESSAGE_NAME, DEFAULT_WAKEUP_WINDOW_CLASS,
@@ -57,6 +60,7 @@ pub struct AppPaths {
     pub local_data_dir: PathBuf,
     pub models_dir: PathBuf,
     pub attachments_dir: PathBuf,
+    pub temp_dir: PathBuf,
     pub logs_dir: PathBuf,
 }
 
@@ -64,14 +68,26 @@ impl AppPaths {
     fn from_root(local_data_dir: PathBuf, is_packaged: bool) -> Self {
         let models_dir = local_data_dir.join("models");
         let attachments_dir = local_data_dir.join("attachments");
+        let temp_dir = local_data_dir.join("temp");
         let logs_dir = local_data_dir.join("logs");
         Self {
             is_packaged,
             local_data_dir,
             models_dir,
             attachments_dir,
+            temp_dir,
             logs_dir,
         }
+    }
+
+    #[must_use]
+    pub fn temp_dir(&self) -> &std::path::Path {
+        &self.temp_dir
+    }
+
+    #[must_use]
+    pub fn attachments_dir(&self) -> &std::path::Path {
+        &self.attachments_dir
     }
 }
 
@@ -149,6 +165,8 @@ mod tests {
         let paths = resolve_app_paths();
         assert!(!paths.local_data_dir.as_os_str().is_empty());
         assert!(paths.models_dir.starts_with(&paths.local_data_dir));
+        assert!(paths.attachments_dir().starts_with(&paths.local_data_dir));
+        assert!(paths.temp_dir().starts_with(&paths.local_data_dir));
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub struct ShellCopy {
     pub tray_settings: String,
     pub tray_exit: String,
     pub capture_input_label: String,
+    pub capture_placeholder: String,
     pub capture_hint: String,
     pub nudge_title: String,
     pub nudge_short_break: String,
@@ -32,7 +33,9 @@ impl Default for ShellCopy {
             tray_settings: "Settings".to_string(),
             tray_exit: "Exit".to_string(),
             capture_input_label: "Capture thought".to_string(),
-            capture_hint: "Enter saves. Shift+Enter new line. Escape closes.".to_string(),
+            capture_placeholder: "What's on your mind? Type or paste an image...".to_string(),
+            capture_hint: "Enter saves. Shift+Enter new line. Ctrl+V or drop image. Escape closes."
+                .to_string(),
             nudge_title: "A gentle check-in from Vun".to_string(),
             nudge_short_break: "A short break might help.".to_string(),
             nudge_shrink_step: "Break this step down further".to_string(),

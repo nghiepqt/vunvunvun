@@ -206,6 +206,12 @@ fn validate_local_mutation(mutation: &SyncMutation) -> Result<(), OpLogError> {
         SyncMutation::SetField { field, .. } if field == "accepted_at" => {
             Err(OpLogError::AcceptedAtRequiresProof)
         }
+        SyncMutation::SetField { field, .. } if field == "deleted_at" => {
+            Err(OpLogError::InvalidValue(
+                "deleted_at must be modified via SyncMutation::Delete or SyncMutation::Restore"
+                    .into(),
+            ))
+        }
         SyncMutation::AcceptEntity { entity_type, .. }
             if !matches!(entity_type, EntityType::Task | EntityType::Note) =>
         {
@@ -415,6 +421,16 @@ fn build_local_ops(
             entity_type,
             entity_id,
         } => vec![make_op(entity_type, entity_id, OpKind::Delete, None, None)],
+        SyncMutation::Restore {
+            entity_type,
+            entity_id,
+        } => vec![make_op(
+            entity_type,
+            entity_id,
+            OpKind::Set,
+            Some("deleted_at".to_string()),
+            Some(Value::Null),
+        )],
     };
 
     Ok(ops)
@@ -642,7 +658,20 @@ fn materialize_op(tx: &Transaction<'_>, op: &OpRecord) -> Result<(), OpLogError>
                 .value
                 .as_ref()
                 .ok_or_else(|| OpLogError::InvalidValue("set op missing value".into()))?;
-            if op.entity_type == EntityType::UserProfile {
+            if field == "deleted_at" {
+                if !val.is_null() {
+                    return Err(OpLogError::InvalidValue(
+                        "set deleted_at only accepts null for restore".into(),
+                    ));
+                }
+                if lww_should_apply(tx, op.entity_type, &entity_id, "deleted_at", &op.hlc)? {
+                    let sql = format!(
+                        "UPDATE {} SET deleted_at = NULL WHERE id = ?1",
+                        op.entity_type.as_str()
+                    );
+                    tx.execute(&sql, params![entity_id])?;
+                }
+            } else if op.entity_type == EntityType::UserProfile {
                 let key = field
                     .strip_prefix("json.")
                     .ok_or_else(|| OpLogError::UnknownField {

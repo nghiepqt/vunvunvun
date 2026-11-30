@@ -32,8 +32,10 @@ pub struct TrayCopy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureCopy {
     pub input_label: String,
+    pub placeholder: String,
     pub hint: String,
     pub saved_minimal: String,
+    pub image_saved_minimal: String,
     pub voice_recording: String,
 }
 
@@ -120,6 +122,7 @@ impl I18nStrings {
             tray_settings: self.tray.settings.clone(),
             tray_exit: self.tray.exit.clone(),
             capture_input_label: self.capture.input_label.clone(),
+            capture_placeholder: self.capture.placeholder.clone(),
             capture_hint: self.capture.hint.clone(),
             nudge_title: self.nudge.title.clone(),
             nudge_short_break: self.nudge.short_break.clone(),

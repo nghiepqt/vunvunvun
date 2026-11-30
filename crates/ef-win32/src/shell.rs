@@ -4,10 +4,18 @@ use tokio::sync::mpsc;
 
 use crate::Win32Error;
 use crate::hotkey::{HotkeyBinding, HotkeyKind, HotkeyRegistrationResult};
+use crate::image_capture::CapturedImage;
 use crate::palette::ThemeId;
 use crate::tray::ShellCopy;
 
 pub const SHELL_EVENT_CHANNEL_CAPACITY: usize = 128;
+
+/// Visual confirmation feedback style for F1 capture (`UserProfile.affect` + OS reduced-motion).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureFeedbackStyle {
+    BorderPulse,
+    Instant,
+}
 
 /// Commands sent from the `ef-app` Tokio coordinator to the dedicated `ef-win32-shell` thread.
 #[derive(Debug, Clone)]
@@ -20,6 +28,7 @@ pub enum ShellCommand {
     SetActivityPaused(bool),
     SetLaunchAtLogin(bool),
     SetTheme(ThemeId),
+    SetCaptureFeedback(CaptureFeedbackStyle),
     UpdateCopy(Box<ShellCopy>),
     RebindHotkey {
         kind: HotkeyKind,
@@ -49,6 +58,10 @@ pub enum ShellEvent {
     CaptureSubmitted {
         text: String,
     },
+    CaptureImageSubmitted {
+        caption: Option<String>,
+        images: Vec<CapturedImage>,
+    },
     CaptureDismissed,
     NudgeShown,
     NudgeFocusUnlocked,
@@ -62,6 +75,7 @@ pub enum ShellEvent {
 pub struct NativeShellConfig {
     pub theme: ThemeId,
     pub copy: ShellCopy,
+    pub capture_feedback: CaptureFeedbackStyle,
     pub capture_hotkey: HotkeyBinding,
     pub nudge_hotkey: HotkeyBinding,
     pub activity_paused: bool,
@@ -285,6 +299,7 @@ mod windows_impl {
                     });
                 }
                 ShellCommand::SetTheme(theme) => overlays.apply_theme(theme),
+                ShellCommand::SetCaptureFeedback(style) => overlays.set_capture_feedback(style),
                 ShellCommand::UpdateCopy(copy) => {
                     let tray_ids = SHELL_STATE.with(|slot| {
                         let mut borrow = slot.borrow_mut();
@@ -587,7 +602,12 @@ mod windows_impl {
             }
         };
 
-        let overlays = match OverlayHost::create(config.theme, &config.copy, event_tx.clone()) {
+        let overlays = match OverlayHost::create(
+            config.theme,
+            &config.copy,
+            config.capture_feedback,
+            event_tx.clone(),
+        ) {
             Ok(o) => o,
             Err(err) => {
                 let _ = unsafe { DestroyWindow(hwnd) };
@@ -687,6 +707,7 @@ mod tests {
             NativeShellConfig {
                 theme: ThemeId::StandardLight,
                 copy: ShellCopy::default(),
+                capture_feedback: CaptureFeedbackStyle::BorderPulse,
                 capture_hotkey: HotkeyBinding::default_capture(),
                 nudge_hotkey: HotkeyBinding::default_focus_nudge(),
                 activity_paused: false,

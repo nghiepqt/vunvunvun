@@ -15,8 +15,10 @@
   },
   "capture": {
     "input_label": "Ô ghi nhanh ý nghĩ",
-    "hint": "Nhấn Enter để lưu vào hộp thư đến. Shift+Enter để xuống dòng. Esc để đóng.",
+    "placeholder": "Bạn đang nghĩ gì? Gõ nhanh hoặc dán ảnh...",
+    "hint": "Nhấn Enter để lưu. Shift+Enter xuống dòng. Ctrl+V hoặc kéo thả ảnh. Esc để đóng.",
     "saved_minimal": "Đã lưu vào hộp thư đến.",
+    "image_saved_minimal": "Đã lưu ảnh vào hộp thư đến.",
     "voice_recording": "Đang lắng nghe. Hãy nói tự nhiên, hoặc nhấn Esc để hủy."
   },
   "nudge": {

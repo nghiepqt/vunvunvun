@@ -38,9 +38,9 @@
         : "";
     el("capture-summary").textContent =
       snapshot.last_capture_preview
-        ? `${s.capture.saved_minimal} #${snapshot.stub_capture_count}${wakeText}: ${snapshot.last_capture_preview}`
-        : `${snapshot.stub_capture_count}${wakeText}`;
-    el("inbox-stub-note").textContent = `${s.workspace.blocks.inbox}: ${snapshot.stub_capture_count}`;
+        ? `${s.capture.saved_minimal} #${snapshot.inbox_count}${wakeText}: ${snapshot.last_capture_preview}`
+        : `${snapshot.inbox_count}${wakeText}`;
+    el("inbox-stub-note").textContent = `${s.workspace.blocks.inbox}: ${snapshot.inbox_count}`;
 
     const banner = el("hotkey-conflict-banner");
     if (snapshot.hotkey_conflicts && snapshot.hotkey_conflicts.length > 0) {

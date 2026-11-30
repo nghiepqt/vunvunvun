@@ -307,6 +307,103 @@ impl InboxAudioRepository {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxAttachmentRecord {
+    pub id: Uuid,
+    pub inbox_item_id: Uuid,
+    pub file_path: String,
+    pub mime_type: String,
+    pub byte_size: i64,
+    pub sha256: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone)]
+pub struct InboxAttachmentRepository {
+    db: Database,
+}
+
+impl InboxAttachmentRepository {
+    #[must_use]
+    pub fn new(db: Database) -> Self {
+        Self { db }
+    }
+
+    pub async fn insert(
+        &self,
+        id: Uuid,
+        inbox_item_id: Uuid,
+        file_path: String,
+        mime_type: String,
+        byte_size: i64,
+        sha256: String,
+    ) -> Result<(), StorageError> {
+        let now_ms = current_unix_ms();
+        self.db
+            .write_local(move |conn| {
+                conn.execute(
+                    "INSERT INTO inbox_attachment(id, inbox_item_id, file_path, mime_type, byte_size, sha256, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        id.to_string(),
+                        inbox_item_id.to_string(),
+                        file_path,
+                        mime_type,
+                        byte_size,
+                        sha256,
+                        now_ms
+                    ],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn list_for_inbox_item(
+        &self,
+        inbox_item_id: Uuid,
+    ) -> Result<Vec<InboxAttachmentRecord>, StorageError> {
+        let item_str = inbox_item_id.to_string();
+        self.db
+            .read(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, inbox_item_id, file_path, mime_type, byte_size, sha256, created_at
+                     FROM inbox_attachment WHERE inbox_item_id = ?1 ORDER BY created_at ASC",
+                )?;
+                let mut rows = stmt.query(params![item_str])?;
+                let mut out = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let id_str: String = row.get(0)?;
+                    let item_id_str: String = row.get(1)?;
+                    out.push(InboxAttachmentRecord {
+                        id: parse_uuid(&id_str)?,
+                        inbox_item_id: parse_uuid(&item_id_str)?,
+                        file_path: row.get(2)?,
+                        mime_type: row.get(3)?,
+                        byte_size: row.get(4)?,
+                        sha256: row.get(5)?,
+                        created_at: row.get(6)?,
+                    });
+                }
+                Ok(out)
+            })
+            .await
+    }
+
+    pub async fn delete(&self, id: Uuid) -> Result<(), StorageError> {
+        let id_str = id.to_string();
+        self.db
+            .write_local(move |conn| {
+                conn.execute(
+                    "DELETE FROM inbox_attachment WHERE id = ?1",
+                    params![id_str],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivitySample {
     pub id: i64,
     pub sampled_at: i64,

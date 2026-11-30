@@ -24,10 +24,12 @@ ef-storage = { path = "../ef-storage" }
 ef-win32 = { path = "../ef-win32" }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
+uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tao.workspace = true
@@ -35,3 +37,6 @@ wry.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

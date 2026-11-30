@@ -36,7 +36,7 @@ pub struct ShellStateSnapshot {
     pub capture_hotkey: String,
     pub nudge_hotkey: String,
     pub hotkey_conflicts: Vec<HotkeyConflictNotice>,
-    pub stub_capture_count: u64,
+    pub inbox_count: u64,
     pub last_capture_preview: Option<String>,
     pub last_wake_latency_ms: Option<u64>,
     pub recent_samples: Vec<ActivitySampleSummary>,

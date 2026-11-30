@@ -179,6 +179,10 @@ pub enum SyncMutation {
         entity_type: EntityType,
         entity_id: Uuid,
     },
+    Restore {
+        entity_type: EntityType,
+        entity_id: Uuid,
+    },
 }
 
 #[derive(Debug, Error)]

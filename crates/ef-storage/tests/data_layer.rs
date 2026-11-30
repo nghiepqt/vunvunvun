@@ -6,9 +6,9 @@ use ef_oplog::{EntityType, OpLogError, SyncMutation};
 use ef_protocol::{AiTier, FeatureId, LlmUsageRecord, StopReason};
 use ef_storage::{
     ActivitySampleRepository, CreateNoteInput, CreateTaskInput, Database, EMBEDDING_DIM,
-    EnergyReportRepository, FragmentRepository, InboxAudioRepository, InboxRepository,
-    LlmTelemetryRepository, MlStateRepository, NoteRepository, NudgeRepository, ProjectRepository,
-    StorageError, TaskRepository, TranscriptRepository, UserProfileRepository,
+    EnergyReportRepository, FragmentRepository, InboxAttachmentRepository, InboxAudioRepository,
+    InboxRepository, LlmTelemetryRepository, MlStateRepository, NoteRepository, NudgeRepository,
+    ProjectRepository, StorageError, TaskRepository, TranscriptRepository, UserProfileRepository,
 };
 use ef_win32::DbKey;
 use tempfile::tempdir;
@@ -587,5 +587,93 @@ async fn repositories_privacy_constraints_and_isolation_work_end_to_end() {
             .await
             .expect("ml get"),
         Some("{\"bias\":0.1}".to_string())
+    );
+}
+
+#[tokio::test]
+async fn inbox_delete_restore_and_attachment_metadata_work_on_encrypted_db() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("phase3_data.db");
+    let key = DbKey::from_bytes([0x24; 32]);
+
+    let db = Database::open_encrypted_at(&db_path, &key, 1_700_000_000_000).expect("open db");
+    let inbox_repo = InboxRepository::new(db.clone());
+    let attachment_repo = InboxAttachmentRepository::new(db.clone());
+
+    let item_id = new_entity_id();
+    inbox_repo
+        .create(item_id, "[image: shot.png]".to_string(), InboxSource::Image)
+        .await
+        .expect("create inbox item");
+    assert_eq!(inbox_repo.count_active().await.expect("count"), 1);
+
+    let att_id = new_entity_id();
+    attachment_repo
+        .insert(
+            att_id,
+            item_id,
+            "/tmp/attachments/shot.png".to_string(),
+            "image/png".to_string(),
+            128,
+            "deadbeef".to_string(),
+        )
+        .await
+        .expect("insert attachment");
+
+    let attachments = attachment_repo
+        .list_for_inbox_item(item_id)
+        .await
+        .expect("list attachments");
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0].id, att_id);
+    assert_eq!(attachments[0].mime_type, "image/png");
+    assert_eq!(attachments[0].byte_size, 128);
+    assert_eq!(attachments[0].sha256, "deadbeef");
+
+    inbox_repo.delete(item_id).await.expect("delete item");
+    assert_eq!(inbox_repo.count_active().await.expect("count after del"), 0);
+    assert!(
+        inbox_repo
+            .list_active(None)
+            .await
+            .expect("list active")
+            .is_empty()
+    );
+    let deleted = inbox_repo.list_deleted(10).await.expect("list deleted");
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].id, item_id);
+
+    inbox_repo.restore(item_id).await.expect("restore item");
+    assert_eq!(
+        inbox_repo
+            .count_active()
+            .await
+            .expect("count after restore"),
+        1
+    );
+    let active = inbox_repo.list_active(None).await.expect("list active");
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].id, item_id);
+    assert!(
+        inbox_repo
+            .list_deleted(10)
+            .await
+            .expect("list deleted")
+            .is_empty()
+    );
+
+    let unsynced = db.list_unsynced_ops().await.expect("list unsynced ops");
+    assert_eq!(unsynced.len(), 3);
+
+    attachment_repo
+        .delete(att_id)
+        .await
+        .expect("delete attachment");
+    assert!(
+        attachment_repo
+            .list_for_inbox_item(item_id)
+            .await
+            .expect("list attachments after delete")
+            .is_empty()
     );
 }

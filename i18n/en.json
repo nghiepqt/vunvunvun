@@ -15,8 +15,10 @@
   },
   "capture": {
     "input_label": "Capture thought",
-    "hint": "Enter saves to your inbox. Shift+Enter adds a new line. Escape closes without saving.",
+    "placeholder": "What's on your mind? Type or paste an image...",
+    "hint": "Enter saves to your inbox. Shift+Enter adds a new line. Ctrl+V or drop an image. Escape closes.",
     "saved_minimal": "Saved to inbox.",
+    "image_saved_minimal": "Image saved to inbox.",
     "voice_recording": "Listening. Speak naturally, or press Escape to cancel."
   },
   "nudge": {

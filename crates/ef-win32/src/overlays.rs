@@ -6,32 +6,42 @@ pub(crate) mod windows_overlays {
     use tokio::sync::mpsc;
     use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
-        CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
-        DEFAULT_PITCH, DeleteObject, FF_SWISS, FillRect, HBRUSH, HDC, HFONT, HGDIOBJ,
-        InvalidateRect, OUT_DEFAULT_PRECIS, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+        BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_GRAYTEXT, CreateFontW,
+        CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DT_LEFT, DT_NOPREFIX, DT_TOP,
+        DT_WORDBREAK, DeleteObject, DrawTextW, EndPaint, FF_SWISS, FillRect, FrameRect, GetDC,
+        GetSysColor, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
+        ReleaseDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
     };
     use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
     use windows::Win32::UI::Accessibility::{
-        CLSID_AccPropServices, IAccPropServices, LiveSetting_Property_GUID, NotifyWinEvent,
+        CLSID_AccPropServices, IAccPropServices, LiveSetting_Property_GUID, Name_Property_GUID,
+        NotifyWinEvent,
     };
-    use windows::Win32::UI::Controls::RichEdit::{EM_SETBKGNDCOLOR, ENM_NONE, MSFTEDIT_CLASS};
+    use windows::Win32::UI::Controls::RichEdit::{
+        CFE_AUTOCOLOR, CFE_EFFECTS, CFM_COLOR, CHARFORMATW, EM_SETBKGNDCOLOR, EM_SETCHARFORMAT,
+        EM_SETEVENTMASK, ENM_CHANGE, MSFTEDIT_CLASS, SCF_ALL, SCF_DEFAULT,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, SetFocus, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB,
-        VK_UP,
+        GetKeyState, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN,
+        VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP, VK_V,
     };
-    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows::Win32::UI::Shell::{
+        DefSubclassProc, DragAcceptFiles, DragFinish, HDROP, RemoveWindowSubclass,
+        SetWindowSubclass,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        BN_CLICKED, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DestroyWindow, ES_AUTOVSCROLL,
-        ES_MULTILINE, ES_WANTRETURN, EVENT_OBJECT_LIVEREGIONCHANGED, GWL_EXSTYLE, GWLP_USERDATA,
-        GetClientRect, GetForegroundWindow, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, IsWindow,
-        IsWindowVisible, LoadCursorW, OBJID_CLIENT, RegisterClassExW, SW_HIDE, SW_SHOW,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW,
-        SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-        WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY,
-        WM_DPICHANGED, WM_ERASEBKGND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WM_SETFONT,
-        WM_SETTEXT, WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+        BN_CLICKED, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DestroyWindow, EN_CHANGE,
+        ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, EVENT_OBJECT_LIVEREGIONCHANGED, GWL_EXSTYLE,
+        GWLP_USERDATA, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, HWND_TOPMOST,
+        IDC_ARROW, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, OBJID_CLIENT,
+        RegisterClassExW, SW_HIDE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+        SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
+        WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND,
+        WM_GETTEXT, WM_GETTEXTLENGTH, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
+        WM_PAINT, WM_SETFONT, WM_SETTEXT, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
     };
     use windows::core::PCWSTR;
 
@@ -39,8 +49,12 @@ pub(crate) mod windows_overlays {
     use crate::dpi::{
         ScreenRect, compute_capture_rect, compute_nudge_rect, monitor_for_cursor, scale_dip,
     };
-    use crate::palette::{OverlayColors, ThemeId, is_high_contrast_enabled, load_theme_colors};
-    use crate::shell::ShellEvent;
+    use crate::image_capture::{CapturedImage, windows_clipboard};
+    use crate::palette::{
+        OverlayColors, ThemeId, is_high_contrast_enabled, is_reduced_motion_enabled,
+        load_theme_colors,
+    };
+    use crate::shell::{CaptureFeedbackStyle, ShellEvent};
     use crate::tray::ShellCopy;
 
     const CAPTURE_CLASS: &str = "VunCaptureOverlayWindow\0";
@@ -50,6 +64,8 @@ pub(crate) mod windows_overlays {
     const NUDGE_DISMISS_SUBCLASS_ID: usize = 3;
     const BTN_SHRINK_ID: usize = 201;
     const BTN_NOT_NOW_ID: usize = 202;
+    const CAPTURE_PULSE_TIMER_ID: usize = 401;
+    const CAPTURE_PULSE_MS: u32 = 90;
 
     fn to_wide_null(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -113,16 +129,97 @@ pub(crate) mod windows_overlays {
         String::from_utf16_lossy(&buf[..actual])
     }
 
+    fn set_accessible_name(hwnd: HWND, label: &str) {
+        if hwnd.is_invalid() {
+            return;
+        }
+        let wide = to_wide_null(label);
+        // SAFETY: Best-effort UIA Name property registration for NVDA/Narrator.
+        if let Ok(acc_props) = unsafe {
+            CoCreateInstance::<_, IAccPropServices>(&CLSID_AccPropServices, None, CLSCTX_ALL)
+        } {
+            let _ = unsafe {
+                acc_props.SetHwndPropStr(
+                    hwnd,
+                    OBJID_CLIENT.0 as u32,
+                    0,
+                    Name_Property_GUID,
+                    PCWSTR::from_raw(wide.as_ptr()),
+                )
+            };
+        }
+    }
+
+    fn apply_richedit_colors(edit_hwnd: HWND, colors: OverlayColors) {
+        if edit_hwnd.is_invalid() {
+            return;
+        }
+        let high_contrast = is_high_contrast_enabled();
+        let mut cf = CHARFORMATW {
+            cbSize: u32::try_from(std::mem::size_of::<CHARFORMATW>()).unwrap_or(60),
+            dwMask: CFM_COLOR,
+            ..Default::default()
+        };
+        if high_contrast {
+            cf.dwEffects = CFE_AUTOCOLOR;
+            // SAFETY: Restore system RichEdit background & text color under Windows High Contrast.
+            unsafe {
+                SendMessageW(edit_hwnd, EM_SETBKGNDCOLOR, WPARAM(1), LPARAM(0));
+                SendMessageW(
+                    edit_hwnd,
+                    EM_SETCHARFORMAT,
+                    WPARAM(SCF_DEFAULT as usize),
+                    LPARAM((&raw const cf) as isize),
+                );
+                SendMessageW(
+                    edit_hwnd,
+                    EM_SETCHARFORMAT,
+                    WPARAM(SCF_ALL as usize),
+                    LPARAM((&raw const cf) as isize),
+                );
+            }
+        } else {
+            cf.dwEffects = CFE_EFFECTS(0);
+            cf.crTextColor = COLORREF(colors.text_primary.to_colorref());
+            // SAFETY: Apply `bg_surface` background and `text_primary` foreground token to RichEdit.
+            unsafe {
+                SendMessageW(
+                    edit_hwnd,
+                    EM_SETBKGNDCOLOR,
+                    WPARAM(0),
+                    LPARAM(colors.bg_surface.to_colorref() as isize),
+                );
+                SendMessageW(
+                    edit_hwnd,
+                    EM_SETCHARFORMAT,
+                    WPARAM(SCF_DEFAULT as usize),
+                    LPARAM((&raw const cf) as isize),
+                );
+                SendMessageW(
+                    edit_hwnd,
+                    EM_SETCHARFORMAT,
+                    WPARAM(SCF_ALL as usize),
+                    LPARAM((&raw const cf) as isize),
+                );
+            }
+        }
+    }
+
     struct CaptureState {
         hwnd: HWND,
         edit_hwnd: HWND,
         hint_hwnd: HWND,
         saved_foreground: Option<HWND>,
         visible: bool,
+        pulse_active: bool,
+        ime_composing: bool,
+        feedback_style: CaptureFeedbackStyle,
+        placeholder: String,
         dpi: u32,
         colors: OverlayColors,
         bg_brush: HBRUSH,
         surface_brush: HBRUSH,
+        accent_brush: HBRUSH,
         font_edit: HFONT,
         font_hint: HFONT,
         event_tx: mpsc::Sender<ShellEvent>,
@@ -140,23 +237,22 @@ pub(crate) mod windows_overlays {
                     if !self.surface_brush.is_invalid() {
                         let _ = DeleteObject(HGDIOBJ(self.surface_brush.0));
                     }
+                    if !self.accent_brush.is_invalid() {
+                        let _ = DeleteObject(HGDIOBJ(self.accent_brush.0));
+                    }
                     self.bg_brush = CreateSolidBrush(COLORREF(colors.bg_canvas.to_colorref()));
                     self.surface_brush =
                         CreateSolidBrush(COLORREF(colors.bg_surface.to_colorref()));
-                    if !self.edit_hwnd.is_invalid() {
-                        SendMessageW(
-                            self.edit_hwnd,
-                            EM_SETBKGNDCOLOR,
-                            WPARAM(0),
-                            LPARAM(colors.bg_surface.to_colorref() as isize),
-                        );
-                    }
+                    self.accent_brush =
+                        CreateSolidBrush(COLORREF(colors.accent_primary.to_colorref()));
+                    apply_richedit_colors(self.edit_hwnd, colors);
                     crate::palette::windows_impl::apply_dwm_backdrop(
                         self.hwnd,
                         theme.is_dark(),
                         true,
                     );
                     let _ = InvalidateRect(self.hwnd, None, true);
+                    let _ = InvalidateRect(self.edit_hwnd, None, true);
                 }
             }
         }
@@ -206,6 +302,12 @@ pub(crate) mod windows_overlays {
 
         fn show(&mut self) {
             let started = Instant::now();
+            // Cancel any lingering pulse timer from an immediate re-open.
+            // SAFETY: Best-effort `KillTimer` for owned overlay window.
+            let _ = unsafe { KillTimer(self.hwnd, CAPTURE_PULSE_TIMER_ID) };
+            self.pulse_active = false;
+            self.ime_composing = false;
+
             // SAFETY: Record prior foreground window BEFORE showing F1 (`PHASE-02` §4).
             let prior = unsafe { GetForegroundWindow() };
             if !prior.is_invalid()
@@ -218,6 +320,7 @@ pub(crate) mod windows_overlays {
             let monitor = monitor_for_cursor();
             let rect = compute_capture_rect(monitor);
             self.layout(rect, monitor.dpi);
+            apply_richedit_colors(self.edit_hwnd, self.colors);
             self.visible = true;
             let hwnd = self.hwnd;
             let edit_hwnd = self.edit_hwnd;
@@ -237,6 +340,7 @@ pub(crate) mod windows_overlays {
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(hwnd);
                 let _ = SetFocus(edit_hwnd);
+                let _ = InvalidateRect(edit_hwnd, None, true);
             }
             let wake_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             tracing::info!(
@@ -249,36 +353,31 @@ pub(crate) mod windows_overlays {
             });
         }
 
-        fn dismiss(&mut self, submit: bool) {
-            if !self.visible {
-                return;
-            }
-            self.visible = false;
-            let hwnd = self.hwnd;
-            let edit_hwnd = self.edit_hwnd;
-            let saved_fg = self.saved_foreground.take();
-            let event_tx = self.event_tx.clone();
-
-            let text = if submit {
-                read_hwnd_text(edit_hwnd).trim().to_string()
-            } else {
-                String::new()
-            };
-
-            // Clear editor before hiding so next cold wake starts clean.
+        fn clear_editor(&self) {
             let empty = to_wide_null("");
-            // SAFETY: Clearing RichEdit text buffer.
+            // SAFETY: Clearing RichEdit text buffer cleanly before hiding or pulsing.
             unsafe {
                 SendMessageW(
-                    edit_hwnd,
+                    self.edit_hwnd,
                     WM_SETTEXT,
                     WPARAM(0),
                     LPARAM(empty.as_ptr() as isize),
                 );
             }
+            apply_richedit_colors(self.edit_hwnd, self.colors);
+        }
+
+        fn finish_hide(&mut self) {
+            // SAFETY: Stop any active confirmation border pulse timer.
+            let _ = unsafe { KillTimer(self.hwnd, CAPTURE_PULSE_TIMER_ID) };
+            self.pulse_active = false;
+            self.visible = false;
+            self.ime_composing = false;
+            self.clear_editor();
 
             // CRITICAL INVARIANT (`PHASE-02` §4): Call `SetForegroundWindow(saved_hwnd)`
             // *while the overlay is still foreground*, then hide!
+            let saved_fg = self.saved_foreground.take();
             if let Some(saved) = saved_fg
                 && !saved.is_invalid()
                 && unsafe { IsWindow(saved) }.as_bool()
@@ -287,20 +386,70 @@ pub(crate) mod windows_overlays {
                 let _ = unsafe { SetForegroundWindow(saved) };
             }
             // SAFETY: Hide pre-created F1 overlay back into standby.
-            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+        }
 
-            if submit && !text.is_empty() {
-                let _ = event_tx.try_send(ShellEvent::CaptureSubmitted { text });
+        fn trigger_confirm_or_hide(&mut self) {
+            self.clear_editor();
+            if self.feedback_style == CaptureFeedbackStyle::BorderPulse
+                && !is_high_contrast_enabled()
+                && !is_reduced_motion_enabled()
+            {
+                self.pulse_active = true;
+                // SAFETY: Draw subtle border pulse briefly before restoring focus and hiding.
+                unsafe {
+                    let _ = InvalidateRect(self.hwnd, None, true);
+                    let _ = SetTimer(self.hwnd, CAPTURE_PULSE_TIMER_ID, CAPTURE_PULSE_MS, None);
+                }
             } else {
-                let _ = event_tx.try_send(ShellEvent::CaptureDismissed);
+                self.finish_hide();
+            }
+        }
+
+        fn commit_text(&mut self) {
+            if !self.visible || self.pulse_active {
+                return;
+            }
+            let raw = read_hwnd_text(self.edit_hwnd);
+            let text = raw.trim_end_matches(['\r', '\n']).to_string();
+            if text.trim().is_empty() {
+                self.finish_hide();
+                let _ = self.event_tx.try_send(ShellEvent::CaptureDismissed);
+                return;
+            }
+            let _ = self
+                .event_tx
+                .try_send(ShellEvent::CaptureSubmitted { text });
+            self.trigger_confirm_or_hide();
+        }
+
+        fn commit_images(&mut self, images: Vec<CapturedImage>, caption: Option<String>) {
+            if !self.visible || self.pulse_active || images.is_empty() {
+                return;
+            }
+            let _ = self
+                .event_tx
+                .try_send(ShellEvent::CaptureImageSubmitted { caption, images });
+            self.trigger_confirm_or_hide();
+        }
+
+        fn cancel(&mut self) {
+            if !self.visible {
+                return;
+            }
+            let already_committed = self.pulse_active;
+            self.finish_hide();
+            if !already_committed {
+                let _ = self.event_tx.try_send(ShellEvent::CaptureDismissed);
             }
         }
     }
 
     impl Drop for CaptureState {
         fn drop(&mut self) {
-            // SAFETY: Free owned GDI brushes/fonts and remove subclass.
+            // SAFETY: Free owned GDI brushes/fonts, kill timer, and remove subclass.
             unsafe {
+                let _ = KillTimer(self.hwnd, CAPTURE_PULSE_TIMER_ID);
                 if !self.edit_hwnd.is_invalid() {
                     let _ = RemoveWindowSubclass(
                         self.edit_hwnd,
@@ -314,6 +463,9 @@ pub(crate) mod windows_overlays {
                 if !self.surface_brush.is_invalid() {
                     let _ = DeleteObject(HGDIOBJ(self.surface_brush.0));
                 }
+                if !self.accent_brush.is_invalid() {
+                    let _ = DeleteObject(HGDIOBJ(self.accent_brush.0));
+                }
                 if !self.font_edit.is_invalid() {
                     let _ = DeleteObject(HGDIOBJ(self.font_edit.0));
                 }
@@ -324,6 +476,12 @@ pub(crate) mod windows_overlays {
         }
     }
 
+    fn read_optional_caption(edit_hwnd: HWND) -> Option<String> {
+        let raw = read_hwnd_text(edit_hwnd);
+        let cleaned = raw.trim_end_matches(['\r', '\n']).to_string();
+        (!cleaned.trim().is_empty()).then_some(cleaned)
+    }
+
     unsafe extern "system" fn richedit_subclass_proc(
         hwnd: HWND,
         msg: u32,
@@ -332,29 +490,132 @@ pub(crate) mod windows_overlays {
         _uid_subclass: usize,
         dw_ref_data: usize,
     ) -> LRESULT {
-        if msg == WM_KEYDOWN {
-            let vk = u16::try_from(wparam.0).unwrap_or(0);
-            if vk == VK_ESCAPE.0 {
+        match msg {
+            WM_IME_STARTCOMPOSITION => {
                 if dw_ref_data != 0 {
                     // SAFETY: `dw_ref_data` points to live `CaptureState` owned by parent `HWND`.
                     let state = unsafe { &mut *(dw_ref_data as *mut CaptureState) };
-                    state.dismiss(false);
+                    state.ime_composing = true;
+                    let _ = unsafe { InvalidateRect(hwnd, None, false) };
+                }
+            }
+            WM_IME_ENDCOMPOSITION => {
+                if dw_ref_data != 0 {
+                    // SAFETY: `dw_ref_data` points to live `CaptureState` owned by parent `HWND`.
+                    let state = unsafe { &mut *(dw_ref_data as *mut CaptureState) };
+                    state.ime_composing = false;
+                    let _ = unsafe { InvalidateRect(hwnd, None, false) };
+                }
+            }
+            WM_DROPFILES => {
+                let hdrop = HDROP(wparam.0 as *mut c_void);
+                let images = windows_clipboard::extract_hdrop_images(hdrop);
+                // SAFETY: Release `WM_DROPFILES` drop handle after reading file paths.
+                unsafe { DragFinish(hdrop) };
+                if !images.is_empty() && dw_ref_data != 0 {
+                    // SAFETY: `dw_ref_data` points to live `CaptureState` owned by parent `HWND`.
+                    let state = unsafe { &mut *(dw_ref_data as *mut CaptureState) };
+                    let caption = read_optional_caption(hwnd);
+                    state.commit_images(images, caption);
                 }
                 return LRESULT(0);
             }
-            if vk == VK_RETURN.0 {
-                // SAFETY: Check Shift state without interfering with IME `WM_CHAR` / `WM_IME_*`.
-                let shift_down =
-                    (unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } as u16 & 0x8000) != 0;
-                if !shift_down {
+            WM_KEYDOWN => {
+                let vk = u16::try_from(wparam.0).unwrap_or(0);
+                if vk == VK_ESCAPE.0 {
                     if dw_ref_data != 0 {
-                        // SAFETY: `dw_ref_data` points to live `CaptureState`.
+                        // SAFETY: `dw_ref_data` points to live `CaptureState` owned by parent `HWND`.
                         let state = unsafe { &mut *(dw_ref_data as *mut CaptureState) };
-                        state.dismiss(true);
+                        state.cancel();
                     }
                     return LRESULT(0);
                 }
+                if vk == VK_RETURN.0 {
+                    // SAFETY: Check Shift state without interfering with IME `WM_CHAR` / `WM_IME_*`.
+                    let shift_down =
+                        (unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } as u16 & 0x8000) != 0;
+                    if !shift_down {
+                        if dw_ref_data != 0 {
+                            // SAFETY: `dw_ref_data` points to live `CaptureState`.
+                            let state = unsafe { &mut *(dw_ref_data as *mut CaptureState) };
+                            state.commit_text();
+                        }
+                        return LRESULT(0);
+                    }
+                }
+                if vk == VK_V.0 && dw_ref_data != 0 {
+                    // SAFETY: Check Ctrl+V (without AltGr/Alt) for clipboard image capture.
+                    let ctrl_down =
+                        (unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } as u16 & 0x8000) != 0;
+                    let alt_down =
+                        (unsafe { GetKeyState(i32::from(VK_MENU.0)) } as u16 & 0x8000) != 0;
+                    if ctrl_down && !alt_down {
+                        // SAFETY: `dw_ref_data` points to live `CaptureState`.
+                        let state = unsafe { &mut *(dw_ref_data as *mut CaptureState) };
+                        if let Some(images) =
+                            windows_clipboard::try_read_clipboard_images(state.hwnd)
+                        {
+                            let caption = read_optional_caption(hwnd);
+                            state.commit_images(images, caption);
+                            return LRESULT(0);
+                        }
+                    }
+                }
             }
+            WM_PAINT => {
+                // SAFETY: Let RichEdit render its background/caret/text first, then paint faint placeholder if empty.
+                let res = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+                if dw_ref_data != 0 {
+                    // SAFETY: `dw_ref_data` points to live `CaptureState`.
+                    let state = unsafe { &*(dw_ref_data as *const CaptureState) };
+                    // SAFETY: Query text length of RichEdit control.
+                    let text_len =
+                        unsafe { SendMessageW(hwnd, WM_GETTEXTLENGTH, WPARAM(0), LPARAM(0)) }.0;
+                    if text_len == 0 && !state.ime_composing && !state.placeholder.is_empty() {
+                        // SAFETY: Paint placeholder hint text into RichEdit client DC without mutating buffer.
+                        let hdc = unsafe { GetDC(hwnd) };
+                        if !hdc.is_invalid() {
+                            let mut rc = RECT::default();
+                            let pad_x = scale_dip(4, state.dpi);
+                            let pad_y = scale_dip(2, state.dpi);
+                            let mut wide: Vec<u16> = state.placeholder.encode_utf16().collect();
+                            let color = if is_high_contrast_enabled() {
+                                // SAFETY: Query system grayed text color under High Contrast.
+                                COLORREF(unsafe { GetSysColor(COLOR_GRAYTEXT) })
+                            } else {
+                                COLORREF(state.colors.text_muted.to_colorref())
+                            };
+                            unsafe {
+                                let _ = GetClientRect(hwnd, &mut rc);
+                                rc.left += pad_x;
+                                rc.top += pad_y;
+                                rc.right = (rc.right - pad_x).max(rc.left);
+                                let old_font = if !state.font_edit.is_invalid() {
+                                    Some(SelectObject(hdc, HGDIOBJ(state.font_edit.0)))
+                                } else {
+                                    None
+                                };
+                                SetBkMode(hdc, TRANSPARENT);
+                                SetTextColor(hdc, color);
+                                if !wide.is_empty() {
+                                    let _ = DrawTextW(
+                                        hdc,
+                                        &mut wide,
+                                        &mut rc,
+                                        DT_LEFT | DT_TOP | DT_NOPREFIX | DT_WORDBREAK,
+                                    );
+                                }
+                                if let Some(prev) = old_font {
+                                    let _ = SelectObject(hdc, prev);
+                                }
+                                let _ = ReleaseDC(hwnd, hdc);
+                            }
+                        }
+                    }
+                }
+                return res;
+            }
+            _ => {}
         }
         // SAFETY: Forward all other messages (including IME composition) to RichEdit untouched.
         unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
@@ -382,6 +643,73 @@ pub(crate) mod windows_overlays {
                     }
                     return LRESULT(1);
                 }
+            }
+            WM_PAINT => {
+                if !ptr.is_null() {
+                    // SAFETY: `ptr` is valid while `hwnd` lives.
+                    let state = unsafe { &*ptr };
+                    let mut ps = PAINTSTRUCT::default();
+                    // SAFETY: Balanced `BeginPaint` / `EndPaint` for overlay canvas & minimal pulse border.
+                    let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+                    if !hdc.is_invalid() {
+                        let mut rc = RECT::default();
+                        unsafe {
+                            let _ = GetClientRect(hwnd, &mut rc);
+                            FillRect(hdc, &rc, state.bg_brush);
+                            if state.pulse_active {
+                                let thickness = scale_dip(2, state.dpi).max(1);
+                                for inset in 0..thickness {
+                                    let ring = RECT {
+                                        left: rc.left + inset,
+                                        top: rc.top + inset,
+                                        right: rc.right - inset,
+                                        bottom: rc.bottom - inset,
+                                    };
+                                    if ring.right > ring.left && ring.bottom > ring.top {
+                                        let _ = FrameRect(hdc, &ring, state.accent_brush);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    unsafe {
+                        let _ = EndPaint(hwnd, &ps);
+                    }
+                    return LRESULT(0);
+                }
+            }
+            WM_TIMER => {
+                if !ptr.is_null() && wparam.0 == CAPTURE_PULSE_TIMER_ID {
+                    // SAFETY: `ptr` is valid while `hwnd` lives.
+                    let state = unsafe { &mut *ptr };
+                    state.finish_hide();
+                    return LRESULT(0);
+                }
+            }
+            WM_COMMAND => {
+                if !ptr.is_null() {
+                    let code = u32::try_from((wparam.0 >> 16) & 0xFFFF).unwrap_or(0);
+                    if code == EN_CHANGE {
+                        // SAFETY: `ptr` is valid while `hwnd` lives.
+                        let state = unsafe { &*ptr };
+                        // SAFETY: Repaint RichEdit when text changes so faint placeholder toggles cleanly.
+                        let _ = unsafe { InvalidateRect(state.edit_hwnd, None, false) };
+                        return LRESULT(0);
+                    }
+                }
+            }
+            WM_DROPFILES => {
+                let hdrop = HDROP(wparam.0 as *mut c_void);
+                let images = windows_clipboard::extract_hdrop_images(hdrop);
+                // SAFETY: Release `WM_DROPFILES` drop handle after reading file paths.
+                unsafe { DragFinish(hdrop) };
+                if !images.is_empty() && !ptr.is_null() {
+                    // SAFETY: `ptr` is valid while `hwnd` lives.
+                    let state = unsafe { &mut *ptr };
+                    let caption = read_optional_caption(state.edit_hwnd);
+                    state.commit_images(images, caption);
+                }
+                return LRESULT(0);
             }
             WM_CTLCOLORSTATIC => {
                 if !ptr.is_null() && !is_high_contrast_enabled() {
@@ -821,6 +1149,7 @@ pub(crate) mod windows_overlays {
         pub(crate) fn create(
             theme: ThemeId,
             copy: &ShellCopy,
+            feedback_style: CaptureFeedbackStyle,
             event_tx: mpsc::Sender<ShellEvent>,
         ) -> Result<Self, Win32Error> {
             // SAFETY: Query module instance and load `msftedit.dll` for `MSFTEDIT_CLASS`.
@@ -883,12 +1212,13 @@ pub(crate) mod windows_overlays {
             let static_cls = to_wide_null("STATIC");
             let button_cls = to_wide_null("BUTTON");
             let hint_w = to_wide_null(&copy.capture_hint);
-            // SAFETY: Child `MSFTEDIT_CLASS` RichEdit control inside F1 overlay.
+            // SAFETY: Child `MSFTEDIT_CLASS` RichEdit control inside F1 overlay starts empty;
+            // accessible label is attached via UIA (`IAccPropServices`) and faint placeholder is painted.
             let capture_edit_hwnd = unsafe {
                 CreateWindowExW(
                     WINDOW_EX_STYLE(0),
                     MSFTEDIT_CLASS,
-                    PCWSTR::from_raw(cap_title.as_ptr()),
+                    PCWSTR::null(),
                     WS_CHILD
                         | WS_VISIBLE
                         | WS_TABSTOP
@@ -908,6 +1238,8 @@ pub(crate) mod windows_overlays {
                 )
             }
             .map_err(|e| Win32Error::api("CreateWindowExW(RichEdit)", e.to_string()))?;
+
+            set_accessible_name(capture_edit_hwnd, &copy.capture_input_label);
 
             let capture_hint_hwnd = unsafe {
                 CreateWindowExW(
@@ -933,11 +1265,18 @@ pub(crate) mod windows_overlays {
                 hint_hwnd: capture_hint_hwnd,
                 saved_foreground: None,
                 visible: false,
+                pulse_active: false,
+                ime_composing: false,
+                feedback_style,
+                placeholder: copy.capture_placeholder.clone(),
                 dpi: monitor.dpi,
                 colors,
                 bg_brush: unsafe { CreateSolidBrush(COLORREF(colors.bg_canvas.to_colorref())) },
                 surface_brush: unsafe {
                     CreateSolidBrush(COLORREF(colors.bg_surface.to_colorref()))
+                },
+                accent_brush: unsafe {
+                    CreateSolidBrush(COLORREF(colors.accent_primary.to_colorref()))
                 },
                 font_edit: HFONT::default(),
                 font_hint: HFONT::default(),
@@ -946,7 +1285,8 @@ pub(crate) mod windows_overlays {
             cap_state.apply_theme(theme);
             cap_state.layout(cap_rect, monitor.dpi);
             let cap_ptr = Box::into_raw(cap_state);
-            // SAFETY: Attach `CaptureState` to `capture_hwnd` and subclass RichEdit for Enter/Esc.
+            // SAFETY: Attach `CaptureState` to `capture_hwnd`, subclass RichEdit, enable `ENM_CHANGE`,
+            // and allow dragged image files via `WM_DROPFILES`.
             unsafe {
                 SetWindowLongPtrW(capture_hwnd, GWLP_USERDATA, cap_ptr as isize);
                 let _ = SetWindowSubclass(
@@ -957,10 +1297,12 @@ pub(crate) mod windows_overlays {
                 );
                 let _ = SendMessageW(
                     capture_edit_hwnd,
-                    windows::Win32::UI::Controls::RichEdit::EM_SETEVENTMASK,
+                    EM_SETEVENTMASK,
                     WPARAM(0),
-                    LPARAM(ENM_NONE as isize),
+                    LPARAM(ENM_CHANGE as isize),
                 );
+                DragAcceptFiles(capture_hwnd, true);
+                DragAcceptFiles(capture_edit_hwnd, true);
             }
 
             // Pre-create hidden F7 Nudge overlay (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`).
@@ -1143,9 +1485,25 @@ pub(crate) mod windows_overlays {
             }
         }
 
+        pub(crate) fn set_capture_feedback(&self, style: CaptureFeedbackStyle) {
+            let cap_ptr =
+                unsafe { GetWindowLongPtrW(self.capture_hwnd, GWLP_USERDATA) } as *mut CaptureState;
+            if !cap_ptr.is_null() {
+                unsafe { (&mut *cap_ptr).feedback_style = style };
+            }
+        }
+
         pub(crate) fn update_copy(&self, copy: &ShellCopy) {
             set_hwnd_text(self.capture_hwnd, &copy.capture_input_label);
-            set_hwnd_text(self.capture_edit_hwnd, &copy.capture_input_label);
+            set_accessible_name(self.capture_edit_hwnd, &copy.capture_input_label);
+            let cap_ptr =
+                unsafe { GetWindowLongPtrW(self.capture_hwnd, GWLP_USERDATA) } as *mut CaptureState;
+            if !cap_ptr.is_null() {
+                unsafe {
+                    (&mut *cap_ptr).placeholder = copy.capture_placeholder.clone();
+                    let _ = InvalidateRect(self.capture_edit_hwnd, None, false);
+                }
+            }
             set_hwnd_text(self.capture_hint_hwnd, &copy.capture_hint);
             set_hwnd_text(self.nudge_hwnd, &copy.nudge_title);
             set_hwnd_text(self.nudge_label_hwnd, &copy.nudge_short_break);

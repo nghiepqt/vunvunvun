@@ -1,4 +1,8 @@
-use ef_storage::{ActivitySampleRepository, Database, current_unix_ms};
+use ef_core::{Affect, UserProfileRecord};
+use ef_storage::{
+    ActivitySampleRepository, Database, InboxAttachmentRepository, InboxRepository,
+    UserProfileRepository, current_unix_ms,
+};
 use ef_win32::{
     ActivityEvent, ActivityMonitor, AppPaths, HotkeyBinding, HotkeyKind, HotkeyRegistrationResult,
     LaunchAtLoginState, NativeShell, SamplingPolicy, ShellCommand, ShellEvent, ThemeId,
@@ -6,6 +10,7 @@ use ef_win32::{
     process_diagnostics, set_launch_at_login, show_toast_best_effort,
 };
 
+use crate::capture;
 use crate::i18n::{I18nCatalog, Locale};
 use crate::ipc::{
     ActivitySampleSummary, HotkeyConflictNotice, IpcRequest, IpcResponse, ShellStateSnapshot,
@@ -16,6 +21,11 @@ use crate::workspace_host::{WorkspaceEvent, WorkspaceHost};
 pub struct ShellController {
     db: Database,
     activity_repo: ActivitySampleRepository,
+    inbox_repo: InboxRepository,
+    attachment_repo: InboxAttachmentRepository,
+    #[allow(dead_code)]
+    profile_repo: UserProfileRepository,
+    profile_record: UserProfileRecord,
     paths: AppPaths,
     catalog: I18nCatalog,
     shell: NativeShell,
@@ -30,7 +40,6 @@ pub struct ShellController {
     capture_hotkey: HotkeyBinding,
     nudge_hotkey: HotkeyBinding,
     hotkey_conflicts: Vec<HotkeyConflictNotice>,
-    stub_capture_count: u64,
     last_capture_preview: Option<String>,
     last_wake_latency_ms: Option<u64>,
     last_foreground_process: String,
@@ -48,11 +57,15 @@ impl ShellController {
         shell: NativeShell,
         workspace: WorkspaceHost,
         activity: ActivityMonitor,
+        profile_record: UserProfileRecord,
         locale: Locale,
         theme: ThemeId,
         spike_w2_probe: bool,
     ) -> Self {
         let activity_repo = ActivitySampleRepository::new(db.clone());
+        let inbox_repo = InboxRepository::new(db.clone());
+        let attachment_repo = InboxAttachmentRepository::new(db.clone());
+        let profile_repo = UserProfileRepository::new(db.clone());
         let launch_at_login = get_launch_at_login(paths.is_packaged);
         let initial_proc = current_foreground_process_name()
             .map(|(_, _, name)| name)
@@ -61,6 +74,10 @@ impl ShellController {
         Self {
             db,
             activity_repo,
+            inbox_repo,
+            attachment_repo,
+            profile_repo,
+            profile_record,
             paths,
             catalog,
             shell,
@@ -75,7 +92,6 @@ impl ShellController {
             capture_hotkey: HotkeyBinding::default_capture(),
             nudge_hotkey: HotkeyBinding::default_focus_nudge(),
             hotkey_conflicts: Vec::new(),
-            stub_capture_count: 0,
             last_capture_preview: None,
             last_wake_latency_ms: None,
             last_foreground_process: initial_proc,
@@ -150,21 +166,74 @@ impl ShellController {
                 }
             }
             ShellEvent::CaptureSubmitted { text } => {
-                self.stub_capture_count += 1;
-                let preview: String = text.chars().take(120).collect();
-                tracing::info!(
-                    stub_capture_count = self.stub_capture_count,
-                    char_len = text.chars().count(),
-                    "Phase 02 capture stub event received (not persisted to inbox yet)"
-                );
-                self.last_capture_preview = Some(preview);
-                self.status_message = Some(
-                    self.catalog
-                        .for_locale(self.locale)
-                        .capture
-                        .saved_minimal
-                        .clone(),
-                );
+                match capture::persist_text_capture(&self.inbox_repo, text.clone()).await {
+                    Ok(inbox_id) => {
+                        let preview: String = text.chars().take(120).collect();
+                        tracing::info!(
+                            %inbox_id,
+                            char_len = text.chars().count(),
+                            "F1 text capture persisted to inbox via OpLog"
+                        );
+                        self.last_capture_preview = Some(preview);
+                        self.status_message =
+                            if self.profile_record.profile.affect == Affect::Minimal {
+                                None
+                            } else {
+                                Some(
+                                    self.catalog
+                                        .for_locale(self.locale)
+                                        .capture
+                                        .saved_minimal
+                                        .clone(),
+                                )
+                            };
+                    }
+                    Err(err) => {
+                        tracing::error!(error = %err, "Failed to persist F1 text capture");
+                        self.status_message = Some(err);
+                    }
+                }
+                self.push_state().await;
+            }
+            ShellEvent::CaptureImageSubmitted { caption, images } => {
+                match capture::persist_image_capture(
+                    &self.inbox_repo,
+                    &self.attachment_repo,
+                    self.paths.attachments_dir(),
+                    caption.clone(),
+                    images,
+                )
+                .await
+                {
+                    Ok(saved) => {
+                        let first_id = saved.first().map(|(id, _)| id.to_string());
+                        tracing::info!(
+                            count = saved.len(),
+                            first_inbox_id = ?first_id,
+                            "F1 image capture persisted to inbox via OpLog"
+                        );
+                        let fallback_label = self
+                            .catalog
+                            .for_locale(self.locale)
+                            .capture
+                            .image_saved_minimal
+                            .clone();
+                        let preview = caption
+                            .filter(|c| !c.trim().is_empty())
+                            .unwrap_or_else(|| fallback_label.clone());
+                        self.last_capture_preview = Some(preview.chars().take(120).collect());
+                        self.status_message =
+                            if self.profile_record.profile.affect == Affect::Minimal {
+                                None
+                            } else {
+                                Some(fallback_label)
+                            };
+                    }
+                    Err(err) => {
+                        tracing::error!(error = %err, "Failed to persist F1 image capture");
+                        self.status_message = Some(err);
+                    }
+                }
                 self.push_state().await;
             }
             ShellEvent::CaptureDismissed => {}
@@ -339,6 +408,7 @@ impl ShellController {
                 idle_sec: s.idle_sec,
             })
             .collect();
+        let inbox_count = self.inbox_repo.count_active().await.unwrap_or(0);
         let diag = process_diagnostics();
         let working_set_mb_tenths = (diag.working_set_mb() * 10.0).round().max(0.0) as u64;
 
@@ -353,7 +423,7 @@ impl ShellController {
             capture_hotkey: self.capture_hotkey.to_string(),
             nudge_hotkey: self.nudge_hotkey.to_string(),
             hotkey_conflicts: self.hotkey_conflicts.clone(),
-            stub_capture_count: self.stub_capture_count,
+            inbox_count,
             last_capture_preview: self.last_capture_preview.clone(),
             last_wake_latency_ms: self.last_wake_latency_ms,
             recent_samples,
@@ -458,18 +528,32 @@ impl ShellController {
 
 #[cfg(test)]
 mod tests {
+    use ef_core::{InboxSource, MotionLevel, UserProfile};
+    use ef_oplog::{EntityType, OpLogError, SyncMutation};
+    use ef_win32::{
+        ACTIVITY_EVENT_CHANNEL_CAPACITY, CaptureFeedbackStyle, CapturedImage, NativeShellConfig,
+        SHELL_EVENT_CHANNEL_CAPACITY, image_capture::encode_png_rgba, resolve_app_paths,
+    };
+    use tempfile::TempDir;
     use tokio::sync::mpsc;
 
     use super::*;
     use crate::workspace_host::WORKSPACE_EVENT_CHANNEL_CAPACITY;
-    use ef_win32::{
-        ACTIVITY_EVENT_CHANNEL_CAPACITY, NativeShellConfig, SHELL_EVENT_CHANNEL_CAPACITY,
-        resolve_app_paths,
-    };
 
-    async fn make_test_controller() -> ShellController {
+    async fn make_test_controller_with_dir(temp_root: Option<&std::path::Path>) -> ShellController {
         let db = Database::open_in_memory().expect("open in-memory db");
-        let paths = resolve_app_paths();
+        let profile_record = UserProfileRepository::new(db.clone())
+            .get_or_init()
+            .await
+            .expect("init profile");
+        let mut paths = resolve_app_paths();
+        if let Some(root) = temp_root {
+            paths.local_data_dir = root.to_path_buf();
+            paths.attachments_dir = root.join("attachments");
+            paths.temp_dir = root.join("temp");
+            paths.models_dir = root.join("models");
+            paths.logs_dir = root.join("logs");
+        }
         let catalog = I18nCatalog::load_embedded().expect("load embedded i18n");
         let copy = catalog.en.to_shell_copy();
         let (shell_tx, _shell_rx) = mpsc::channel(SHELL_EVENT_CHANNEL_CAPACITY);
@@ -477,6 +561,7 @@ mod tests {
             NativeShellConfig {
                 theme: ThemeId::StandardLight,
                 copy,
+                capture_feedback: CaptureFeedbackStyle::BorderPulse,
                 capture_hotkey: HotkeyBinding::default_capture(),
                 nudge_hotkey: HotkeyBinding::default_focus_nudge(),
                 activity_paused: false,
@@ -499,10 +584,15 @@ mod tests {
             shell,
             workspace,
             activity,
+            profile_record,
             Locale::En,
             ThemeId::StandardLight,
             false,
         )
+    }
+
+    async fn make_test_controller() -> ShellController {
+        make_test_controller_with_dir(None).await
     }
 
     #[tokio::test]
@@ -578,10 +668,129 @@ mod tests {
         })
         .await;
         let snap2 = ctrl.build_snapshot().await;
-        assert_eq!(snap2.stub_capture_count, 1);
+        assert_eq!(snap2.inbox_count, 1);
         assert_eq!(snap2.last_capture_preview.as_deref(), Some("buy milk"));
 
         ctrl.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn text_capture_persists_via_oplog_and_enforces_raw_text_immutability() {
+        let mut ctrl = make_test_controller().await;
+        let verbatim = "  Gọi nha sĩ lúc 3h chiều\nnhớ mang sổ  ".to_string();
+
+        ctrl.handle_shell_event(ShellEvent::CaptureSubmitted {
+            text: verbatim.clone(),
+        })
+        .await;
+
+        let items = ctrl
+            .inbox_repo
+            .list_active(None)
+            .await
+            .expect("list active inbox");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].raw_text, verbatim);
+        assert_eq!(items[0].source, InboxSource::Hotkey);
+
+        let unsynced = ctrl.db.list_unsynced_ops().await.expect("list ops");
+        assert!(
+            unsynced
+                .iter()
+                .any(|op| op.entity_type == EntityType::InboxItem && op.entity_id == items[0].id),
+            "inbox write must be recorded in op_log"
+        );
+
+        let mutate_err = ctrl
+            .db
+            .apply_sync(SyncMutation::SetField {
+                entity_type: EntityType::InboxItem,
+                entity_id: items[0].id,
+                field: "raw_text".to_string(),
+                value_json: serde_json::json!("tampered"),
+            })
+            .await
+            .expect_err("raw_text must remain immutable");
+        assert!(matches!(
+            mutate_err,
+            ef_storage::StorageError::OpLog(OpLogError::ImmutableRawText)
+        ));
+
+        ctrl.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn image_capture_saves_to_attachments_dir_and_creates_image_inbox_item_offline() {
+        let dir = TempDir::new().expect("tempdir");
+        let mut ctrl = make_test_controller_with_dir(Some(dir.path())).await;
+        let png_bytes = encode_png_rgba(1, 1, &[255, 0, 0, 255]).expect("encode png");
+
+        ctrl.handle_shell_event(ShellEvent::CaptureImageSubmitted {
+            caption: None,
+            images: vec![CapturedImage {
+                bytes: png_bytes.clone(),
+                mime_type: "image/png".to_string(),
+                extension: "png".to_string(),
+                original_name: Some("whiteboard.png".to_string()),
+            }],
+        })
+        .await;
+
+        let items = ctrl
+            .inbox_repo
+            .list_active(None)
+            .await
+            .expect("list inbox items");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].source, InboxSource::Image);
+        assert_eq!(items[0].raw_text, "[image: whiteboard.png]");
+
+        let attachments = ctrl
+            .attachment_repo
+            .list_for_inbox_item(items[0].id)
+            .await
+            .expect("list attachments");
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].mime_type, "image/png");
+        assert_eq!(
+            attachments[0].byte_size,
+            i64::try_from(png_bytes.len()).expect("len fits i64")
+        );
+
+        let saved_path = std::path::Path::new(&attachments[0].file_path);
+        assert!(saved_path.starts_with(ctrl.paths.attachments_dir()));
+        assert_eq!(
+            std::fs::read(saved_path).expect("read saved attachment"),
+            png_bytes
+        );
+
+        let unsynced = ctrl.db.list_unsynced_ops().await.expect("list ops");
+        assert!(
+            unsynced
+                .iter()
+                .any(|op| op.entity_type == EntityType::InboxItem && op.entity_id == items[0].id),
+            "image inbox item must go through OpLog"
+        );
+
+        ctrl.shutdown().await;
+    }
+
+    #[test]
+    fn capture_feedback_honors_user_profile_and_os_reduced_motion() {
+        let mut profile = UserProfile::default();
+        assert_eq!(
+            capture::resolve_capture_feedback(&profile, false),
+            CaptureFeedbackStyle::BorderPulse
+        );
+        assert_eq!(
+            capture::resolve_capture_feedback(&profile, true),
+            CaptureFeedbackStyle::Instant
+        );
+        profile.motion = MotionLevel::None;
+        assert_eq!(
+            capture::resolve_capture_feedback(&profile, false),
+            CaptureFeedbackStyle::Instant
+        );
     }
 
     #[tokio::test]
