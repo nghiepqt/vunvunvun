@@ -152,9 +152,8 @@ pub(crate) mod windows_tray {
             }
             let wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
             // SAFETY: `menu` is valid and `wide` is NUL-terminated UTF-16.
-            let _ = unsafe {
-                AppendMenuW(menu, flags, id as usize, PCWSTR::from_raw(wide.as_ptr()))
-            };
+            let _ =
+                unsafe { AppendMenuW(menu, flags, id as usize, PCWSTR::from_raw(wide.as_ptr())) };
         };
 
         append_str(menu_ids::OPEN_WORKSPACE, &copy.tray_open_workspace, false);

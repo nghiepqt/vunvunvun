@@ -721,8 +721,12 @@ mod tests {
         }
         assert!(saw_capture_shown, "expected CaptureShown from WM_HOTKEY");
 
-        shell.send(ShellCommand::ShowNudge { message: None }).expect("show nudge");
-        shell.send(ShellCommand::UnlockNudgeFocus).expect("unlock nudge");
+        shell
+            .send(ShellCommand::ShowNudge { message: None })
+            .expect("show nudge");
+        shell
+            .send(ShellCommand::UnlockNudgeFocus)
+            .expect("unlock nudge");
         shell.shutdown();
     }
 }

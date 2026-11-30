@@ -555,7 +555,12 @@ pub(crate) mod windows_overlays {
                     rect.height(),
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
-                NotifyWinEvent(EVENT_OBJECT_LIVEREGIONCHANGED, label_hwnd, OBJID_CLIENT.0, 0);
+                NotifyWinEvent(
+                    EVENT_OBJECT_LIVEREGIONCHANGED,
+                    label_hwnd,
+                    OBJID_CLIENT.0,
+                    0,
+                );
             }
             let _ = event_tx.try_send(ShellEvent::NudgeShown);
         }
