@@ -1,7 +1,18 @@
+use ef_core::{InboxSource, InboxStatus};
 use ef_win32::{HotkeyKind, LaunchAtLoginState, ThemeId};
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::{I18nStrings, Locale};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxItemView {
+    pub id: String,
+    pub raw_text: String,
+    pub source: InboxSource,
+    pub status: InboxStatus,
+    pub created_at: i64,
+    pub deleted_at: Option<i64>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,6 +51,9 @@ pub struct ShellStateSnapshot {
     pub nudge_hotkey: String,
     pub hotkey_conflicts: Vec<HotkeyConflictNotice>,
     pub inbox_count: u64,
+    pub pending_consent_count: u64,
+    pub inbox_items: Vec<InboxItemView>,
+    pub deleted_inbox_items: Vec<InboxItemView>,
     pub last_capture_preview: Option<String>,
     pub last_wake_latency_ms: Option<u64>,
     pub recent_samples: Vec<ActivitySampleSummary>,
@@ -63,6 +77,8 @@ pub enum IpcRequest {
     SetTheme { theme: ThemeId },
     SetLocale { locale: Locale },
     Navigate { route: WorkspaceRoute },
+    DeleteInboxItem { id: String },
+    RestoreInboxItem { id: String },
 }
 
 /// Typed IPC response pushed to `ui/workspace`.
@@ -86,5 +102,19 @@ mod tests {
         let raw = serde_json::to_string(&req).expect("serialize");
         let parsed: IpcRequest = serde_json::from_str(&raw).expect("deserialize");
         assert_eq!(parsed, req);
+
+        for req in [
+            IpcRequest::DeleteInboxItem {
+                id: "01950000-0000-7000-8000-000000000001".to_string(),
+            },
+            IpcRequest::RestoreInboxItem {
+                id: "01950000-0000-7000-8000-000000000001".to_string(),
+            },
+        ] {
+            let encoded = serde_json::to_string(&req).expect("serialize inbox ipc");
+            let decoded: IpcRequest =
+                serde_json::from_str(&encoded).expect("deserialize inbox ipc");
+            assert_eq!(decoded, req);
+        }
     }
 }

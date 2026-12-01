@@ -76,5 +76,25 @@
   "toast": {
     "hotkey_conflict_title": "Phím tắt Vun đã được dùng",
     "hotkey_conflict_body": "Một ứng dụng khác đang dùng {binding}. Hãy mở Cài đặt để chọn phím tắt khác."
+  },
+  "inbox": {
+    "empty": "Hộp thư đến đang trống. Nhấn Ctrl+Shift+Space bất cứ lúc nào để ghi nhanh một ý nghĩ.",
+    "count_label": "{count} mục",
+    "delete_action": "Xóa",
+    "restore_action": "Khôi phục",
+    "deleted_heading": "Đã xóa gần đây",
+    "deleted_notice": "Đã chuyển mục vào danh sách xóa gần đây.",
+    "restored_notice": "Đã khôi phục mục về hộp thư đến.",
+    "pending_consent_banner": "Có {count} mục đang chờ xác nhận cho phép phân tích đám mây. Ghi chú cục bộ vẫn được giữ nguyên tại đây.",
+    "dismiss_consent_banner": "Ẩn thông báo",
+    "source_hotkey": "Văn bản",
+    "source_voice": "Giọng nói",
+    "source_image": "Hình ảnh",
+    "source_mobile": "Di động",
+    "source_import": "Nhập vào",
+    "status_pending": "Đã lưu cục bộ",
+    "status_pending_consent": "Chờ xác nhận",
+    "status_structured": "Đã sắp xếp",
+    "status_discarded": "Đã bỏ qua"
   }
 }

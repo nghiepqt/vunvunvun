@@ -185,10 +185,10 @@ impl InboxRepository {
             .read(move |conn| {
                 let sql = if status_filter.is_some() {
                     "SELECT id, raw_text, source, status, created_at, processed_at, updated_at, deleted_at, device_id, hlc
-                     FROM inbox_item WHERE deleted_at IS NULL AND status = ?1 ORDER BY created_at DESC"
+                     FROM inbox_item WHERE deleted_at IS NULL AND status = ?1 ORDER BY created_at DESC, id DESC"
                 } else {
                     "SELECT id, raw_text, source, status, created_at, processed_at, updated_at, deleted_at, device_id, hlc
-                     FROM inbox_item WHERE deleted_at IS NULL ORDER BY created_at DESC"
+                     FROM inbox_item WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC"
                 };
                 let mut stmt = conn.prepare(sql)?;
                 let mut out = Vec::new();

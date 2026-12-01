@@ -8,6 +8,9 @@ pub const VOICE_SAMPLE_RATE: u32 = 16_000;
 pub const VOICE_CHANNELS: u16 = 1;
 pub const VOICE_BITS_PER_SAMPLE: u16 = 16;
 pub const MAX_VOICE_DURATION_SECS: usize = 600;
+pub const SILENCE_TRIM_FRAME_MS: usize = 20;
+pub const SILENCE_TRIM_PAD_MS: usize = 200;
+pub const SILENCE_TRIM_RMS_THRESHOLD: u32 = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VoiceCaptureStartError {
@@ -43,6 +46,52 @@ pub fn wav_duration_ms(sample_count: usize, sample_rate: u32) -> i64 {
     }
     let ms = (u128::try_from(sample_count).unwrap_or(0) * 1_000) / u128::from(sample_rate);
     i64::try_from(ms).unwrap_or(i64::MAX)
+}
+
+/// Trims leading and trailing low-energy frames using conservative RMS VAD while preserving
+/// padding on both ends (200 ms) so speech onset and Vietnamese tone tails stay intact.
+///
+/// If no frame exceeds the energy threshold (e.g. very quiet recording or silence), returns
+/// `samples` unchanged rather than discarding audio.
+#[must_use]
+pub fn trim_silence_pcm16(samples: &[i16], sample_rate: u32) -> &[i16] {
+    if samples.is_empty() || sample_rate == 0 {
+        return samples;
+    }
+    let frame_len = ((sample_rate as usize).saturating_mul(SILENCE_TRIM_FRAME_MS) / 1_000).max(1);
+    let threshold_sq =
+        u64::from(SILENCE_TRIM_RMS_THRESHOLD) * u64::from(SILENCE_TRIM_RMS_THRESHOLD);
+
+    let mut first_active: Option<usize> = None;
+    let mut last_active: Option<usize> = None;
+
+    for (idx, chunk) in samples.chunks(frame_len).enumerate() {
+        let mut sum_sq: u64 = 0;
+        for &sample in chunk {
+            let mag = u64::from(sample.unsigned_abs());
+            sum_sq = sum_sq.saturating_add(mag * mag);
+        }
+        let chunk_len = u64::try_from(chunk.len()).unwrap_or(1);
+        if sum_sq >= threshold_sq.saturating_mul(chunk_len) {
+            if first_active.is_none() {
+                first_active = Some(idx);
+            }
+            last_active = Some(idx);
+        }
+    }
+
+    let (Some(first), Some(last)) = (first_active, last_active) else {
+        return samples;
+    };
+
+    let pad_samples = (sample_rate as usize).saturating_mul(SILENCE_TRIM_PAD_MS) / 1_000;
+    let start = first.saturating_mul(frame_len).saturating_sub(pad_samples);
+    let end = last
+        .saturating_add(1)
+        .saturating_mul(frame_len)
+        .saturating_add(pad_samples)
+        .min(samples.len());
+    &samples[start..end]
 }
 
 /// Encodes mono 16-bit PCM samples as a standard 44-byte-header RIFF/WAVE file.
@@ -166,7 +215,8 @@ mod windows_audio {
 
     use super::{
         MAX_VOICE_DURATION_SECS, RecordedAudio, VOICE_BITS_PER_SAMPLE, VOICE_CHANNELS,
-        VOICE_SAMPLE_RATE, VoiceCaptureStartError, VoiceRecorder, write_wav_pcm16_mono,
+        VOICE_SAMPLE_RATE, VoiceCaptureStartError, VoiceRecorder, trim_silence_pcm16,
+        write_wav_pcm16_mono,
     };
 
     struct ComInitGuard(bool);
@@ -364,8 +414,9 @@ mod windows_audio {
                     return;
                 }
 
-                let sample_count = samples.len();
-                let res = write_wav_pcm16_mono(&output_path, VOICE_SAMPLE_RATE, &samples).map(
+                let trimmed = trim_silence_pcm16(&samples, VOICE_SAMPLE_RATE);
+                let sample_count = trimmed.len();
+                let res = write_wav_pcm16_mono(&output_path, VOICE_SAMPLE_RATE, trimmed).map(
                     |duration_ms| RecordedAudio {
                         file_path: output_path,
                         duration_ms,
@@ -443,5 +494,44 @@ mod tests {
             Err(err) => err,
         };
         assert_eq!(err, VoiceCaptureStartError::NoMicrophone);
+    }
+
+    #[test]
+    fn trim_silence_pcm16_trims_outer_silence_while_preserving_padding_and_mid_pauses() {
+        // 2 s lead silence + 500 ms speech + 400 ms mid pause + 500 ms speech + 2 s tail silence
+        let lead = 32_000usize;
+        let tail = 32_000usize;
+        let speech_a = 8_000usize;
+        let mid_pause = 6_400usize;
+        let speech_b = 8_000usize;
+
+        let mut samples = Vec::with_capacity(lead + speech_a + mid_pause + speech_b + tail);
+        samples.extend(std::iter::repeat_n(0i16, lead));
+        samples.extend(std::iter::repeat_n(1_500i16, speech_a));
+        samples.extend(std::iter::repeat_n(0i16, mid_pause));
+        samples.extend(std::iter::repeat_n(-1_500i16, speech_b));
+        samples.extend(std::iter::repeat_n(0i16, tail));
+
+        let trimmed = trim_silence_pcm16(&samples, VOICE_SAMPLE_RATE);
+        let pad_samples = (VOICE_SAMPLE_RATE as usize) * SILENCE_TRIM_PAD_MS / 1_000; // 3_200
+        let expected_len = pad_samples + speech_a + mid_pause + speech_b + pad_samples;
+        assert_eq!(trimmed.len(), expected_len);
+        // Leading & trailing padding preserved around the speech + mid pause.
+        assert_eq!(&trimmed[..pad_samples], &vec![0i16; pad_samples][..]);
+        assert_eq!(
+            &trimmed[pad_samples..pad_samples + speech_a + mid_pause + speech_b],
+            &samples[lead..lead + speech_a + mid_pause + speech_b]
+        );
+        assert_eq!(
+            &trimmed[trimmed.len() - pad_samples..],
+            &vec![0i16; pad_samples][..]
+        );
+    }
+
+    #[test]
+    fn trim_silence_pcm16_keeps_all_quiet_recordings_intact() {
+        let quiet = vec![40i16; 16_000];
+        let trimmed = trim_silence_pcm16(&quiet, VOICE_SAMPLE_RATE);
+        assert_eq!(trimmed.len(), quiet.len());
     }
 }

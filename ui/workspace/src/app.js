@@ -1,4 +1,8 @@
 (() => {
+  let consentBannerDismissed = false;
+  let lastConsentCount = 0;
+  let autoOpenDeletedOnce = false;
+
   function sendIpc(payload) {
     if (window.ipc && typeof window.ipc.postMessage === "function") {
       window.ipc.postMessage(JSON.stringify(payload));
@@ -7,6 +11,183 @@
 
   function el(id) {
     return document.getElementById(id);
+  }
+
+  function sourceLabel(inboxCopy, source) {
+    switch (source) {
+      case "voice":
+        return inboxCopy.source_voice;
+      case "image":
+        return inboxCopy.source_image;
+      case "mobile":
+        return inboxCopy.source_mobile;
+      case "import":
+        return inboxCopy.source_import;
+      case "hotkey":
+      default:
+        return inboxCopy.source_hotkey;
+    }
+  }
+
+  function statusLabel(inboxCopy, status) {
+    switch (status) {
+      case "pending_consent":
+        return inboxCopy.status_pending_consent;
+      case "structured":
+        return inboxCopy.status_structured;
+      case "discarded":
+        return inboxCopy.status_discarded;
+      case "pending":
+      default:
+        return inboxCopy.status_pending;
+    }
+  }
+
+  function formatTimestamp(ms, locale) {
+    if (typeof ms !== "number" || !Number.isFinite(ms)) {
+      return "";
+    }
+    try {
+      const tag = locale === "vi" ? "vi-VN" : "en-US";
+      return new Date(ms).toLocaleString(tag, {
+        dateStyle: "short",
+        timeStyle: "short",
+      });
+    } catch (_err) {
+      return new Date(ms).toISOString();
+    }
+  }
+
+  function createInboxRow(item, inboxCopy, locale, isDeleted) {
+    const li = document.createElement("li");
+    li.className = isDeleted ? "inbox-item inbox-item-deleted" : "inbox-item";
+
+    const main = document.createElement("div");
+    main.className = "inbox-item-main";
+
+    const body = document.createElement("p");
+    body.className = "inbox-item-text";
+    body.textContent = item.raw_text;
+    main.appendChild(body);
+
+    const meta = document.createElement("div");
+    meta.className = "inbox-item-meta";
+
+    const tsMs = isDeleted && item.deleted_at ? item.deleted_at : item.created_at;
+    const timeEl = document.createElement("time");
+    timeEl.className = "muted-text";
+    if (typeof tsMs === "number" && Number.isFinite(tsMs)) {
+      timeEl.dateTime = new Date(tsMs).toISOString();
+      timeEl.textContent = formatTimestamp(tsMs, locale);
+    }
+    meta.appendChild(timeEl);
+
+    const srcBadge = document.createElement("span");
+    srcBadge.className = "inbox-badge";
+    srcBadge.textContent = sourceLabel(inboxCopy, item.source);
+    meta.appendChild(srcBadge);
+
+    if (!isDeleted) {
+      const statusBadge = document.createElement("span");
+      statusBadge.className = "inbox-badge";
+      statusBadge.textContent = statusLabel(inboxCopy, item.status);
+      meta.appendChild(statusBadge);
+    }
+
+    main.appendChild(meta);
+    li.appendChild(main);
+
+    const actionBtn = document.createElement("button");
+    actionBtn.type = "button";
+    actionBtn.className = "btn btn-secondary btn-compact";
+    const preview = (item.raw_text || "").trim().slice(0, 40);
+    if (isDeleted) {
+      actionBtn.textContent = inboxCopy.restore_action;
+      actionBtn.setAttribute(
+        "aria-label",
+        preview ? `${inboxCopy.restore_action}: ${preview}` : inboxCopy.restore_action
+      );
+      actionBtn.addEventListener("click", () => {
+        sendIpc({ type: "restore_inbox_item", id: item.id });
+      });
+    } else {
+      actionBtn.textContent = inboxCopy.delete_action;
+      actionBtn.setAttribute(
+        "aria-label",
+        preview ? `${inboxCopy.delete_action}: ${preview}` : inboxCopy.delete_action
+      );
+      actionBtn.addEventListener("click", () => {
+        autoOpenDeletedOnce = true;
+        sendIpc({ type: "delete_inbox_item", id: item.id });
+      });
+    }
+    li.appendChild(actionBtn);
+
+    return li;
+  }
+
+  function renderInbox(snapshot) {
+    const s = snapshot.strings;
+    const inboxCopy = s.inbox;
+    const items = Array.isArray(snapshot.inbox_items) ? snapshot.inbox_items : [];
+    const deletedItems = Array.isArray(snapshot.deleted_inbox_items)
+      ? snapshot.deleted_inbox_items
+      : [];
+    const consentCount = Number(snapshot.pending_consent_count || 0);
+
+    el("inbox-count-badge").textContent = inboxCopy.count_label.replace(
+      "{count}",
+      String(snapshot.inbox_count)
+    );
+
+    if (consentCount > lastConsentCount) {
+      consentBannerDismissed = false;
+    }
+    lastConsentCount = consentCount;
+
+    const consentBanner = el("inbox-consent-banner");
+    if (consentCount > 0 && !consentBannerDismissed) {
+      el("inbox-consent-text").textContent = inboxCopy.pending_consent_banner.replace(
+        "{count}",
+        String(consentCount)
+      );
+      el("btn-dismiss-consent-banner").textContent = inboxCopy.dismiss_consent_banner;
+      consentBanner.hidden = false;
+    } else {
+      consentBanner.hidden = true;
+    }
+
+    const emptyNote = el("inbox-empty-note");
+    const listEl = el("inbox-list");
+    listEl.innerHTML = "";
+    if (items.length === 0) {
+      emptyNote.textContent = inboxCopy.empty;
+      emptyNote.hidden = false;
+    } else {
+      emptyNote.hidden = true;
+      for (const item of items) {
+        listEl.appendChild(createInboxRow(item, inboxCopy, snapshot.locale, false));
+      }
+    }
+
+    const deletedSection = el("inbox-deleted-section");
+    const deletedListEl = el("inbox-deleted-list");
+    deletedListEl.innerHTML = "";
+    el("inbox-deleted-heading").textContent = `${inboxCopy.deleted_heading} (${deletedItems.length})`;
+    if (deletedItems.length > 0) {
+      for (const item of deletedItems) {
+        deletedListEl.appendChild(createInboxRow(item, inboxCopy, snapshot.locale, true));
+      }
+      deletedSection.hidden = false;
+      if (autoOpenDeletedOnce) {
+        deletedSection.open = true;
+        autoOpenDeletedOnce = false;
+      }
+    } else {
+      deletedSection.open = false;
+      deletedSection.hidden = true;
+      autoOpenDeletedOnce = false;
+    }
   }
 
   function renderState(snapshot) {
@@ -41,7 +222,7 @@
       snapshot.last_capture_preview
         ? `${s.capture.saved_minimal} #${snapshot.inbox_count}${wakeText}: ${snapshot.last_capture_preview}`
         : `${snapshot.inbox_count}${wakeText}`;
-    el("inbox-stub-note").textContent = `${s.workspace.blocks.inbox}: ${snapshot.inbox_count}`;
+    renderInbox(snapshot);
 
     const banner = el("hotkey-conflict-banner");
     if (snapshot.hotkey_conflicts && snapshot.hotkey_conflicts.length > 0) {
@@ -153,6 +334,11 @@
 
     el("btn-toggle-activity").addEventListener("click", () => {
       sendIpc({ type: "toggle_activity_monitoring" });
+    });
+
+    el("btn-dismiss-consent-banner").addEventListener("click", () => {
+      consentBannerDismissed = true;
+      el("inbox-consent-banner").hidden = true;
     });
 
     el("chk-launch-at-login").addEventListener("change", (ev) => {

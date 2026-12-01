@@ -56,8 +56,35 @@
       </section>
 
       <section class="block block-inbox" aria-labelledby="heading-inbox">
-        <h2 id="heading-inbox">Inbox</h2>
-        <p id="inbox-stub-note" class="muted-text"></p>
+        <div class="inbox-header">
+          <h2 id="heading-inbox">Inbox</h2>
+          <span id="inbox-count-badge" class="inbox-badge">0 items</span>
+        </div>
+
+        <div
+          id="inbox-consent-banner"
+          class="inbox-consent-banner"
+          role="region"
+          aria-labelledby="inbox-consent-text"
+          hidden
+        >
+          <p id="inbox-consent-text" class="muted-text"></p>
+          <button
+            id="btn-dismiss-consent-banner"
+            type="button"
+            class="btn btn-secondary btn-compact"
+          >
+            Dismiss
+          </button>
+        </div>
+
+        <p id="inbox-empty-note" class="muted-text"></p>
+        <ul id="inbox-list" class="inbox-list" aria-live="polite"></ul>
+
+        <details id="inbox-deleted-section" class="inbox-deleted-section" hidden>
+          <summary id="inbox-deleted-heading">Recently deleted</summary>
+          <ul id="inbox-deleted-list" class="inbox-list inbox-deleted-list"></ul>
+        </details>
       </section>
 
       <section class="block block-parked" aria-labelledby="heading-parked">

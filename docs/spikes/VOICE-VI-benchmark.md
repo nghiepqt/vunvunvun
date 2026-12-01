@@ -18,9 +18,12 @@
    - `ggml-large-v3-turbo.bin`
    - `ggml-phowhisper-medium.bin`
    - `ggml-phowhisper-base.bin`
-3. Optional runtime tuning env overrides:
+3. Default sidecar flags & optional runtime tuning env overrides:
+   - Default CLI flags: `--threads <4..=8> --beam-size 1 --best-of 1` plus dynamic `--audio-ctx` scaled to recorded WAV duration (`< 20s`), and automatic 200 ms-padded silence trimming before transcription.
    - `VUN_WHISPER_THREADS` (clamped `1..=16`; default clamps `available_parallelism` to `4..=8`)
-   - `VUN_WHISPER_AUDIO_CTX` (clamped `64..=1500`; passes `--audio-ctx` to test shorter encoder windows)
+   - `VUN_WHISPER_GREEDY` (`0` / `false` / `off` disables `--beam-size 1 --best-of 1`; enabled by default)
+   - `VUN_WHISPER_AUDIO_CTX` (clamped `64..=1500` to force a fixed encoder window, or `0` / `off` to disable dynamic `--audio-ctx`)
+   - **GPU acceleration (optional):** Swapping in a Vulkan-enabled `whisper-cli.exe` build automatically offloads inference on AMD, Intel, or NVIDIA GPUs with zero code changes.
 
 ## 2. Candidate Models to Compare
 

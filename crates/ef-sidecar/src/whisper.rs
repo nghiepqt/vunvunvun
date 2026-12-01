@@ -31,9 +31,46 @@ pub fn default_whisper_threads() -> u32 {
 
 #[must_use]
 pub fn default_whisper_audio_ctx() -> Option<u32> {
-    let raw = std::env::var("VUN_WHISPER_AUDIO_CTX").ok()?;
-    let parsed = raw.trim().parse::<u32>().ok()?;
-    Some(parsed.clamp(64, 1500))
+    parse_whisper_audio_ctx_env().0
+}
+
+#[must_use]
+pub fn default_whisper_greedy() -> bool {
+    let Ok(raw) = std::env::var("VUN_WHISPER_GREEDY") else {
+        return true;
+    };
+    !matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "off" | "no"
+    )
+}
+
+fn parse_whisper_audio_ctx_env() -> (Option<u32>, bool) {
+    let Ok(raw) = std::env::var("VUN_WHISPER_AUDIO_CTX") else {
+        return (None, true);
+    };
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if matches!(trimmed.as_str(), "0" | "off" | "false" | "no") {
+        return (None, false);
+    }
+    if let Ok(parsed) = trimmed.parse::<u32>() {
+        return (Some(parsed.clamp(64, 1500)), false);
+    }
+    (None, true)
+}
+
+/// Computes an encoder `--audio-ctx` sized to short WAV durations (< 20s) with 2.5 s headroom
+/// rounded up to a 64-frame multiple, avoiding empty-padding encoder work on quick voice notes.
+#[must_use]
+pub fn compute_dynamic_audio_ctx(duration_ms: i64) -> Option<u32> {
+    if duration_ms <= 0 || duration_ms >= 20_000 {
+        return None;
+    }
+    let total_ms = u64::try_from(duration_ms).ok()?.saturating_add(2_500);
+    let frames = total_ms.div_ceil(20);
+    let rounded = frames.div_ceil(64).saturating_mul(64);
+    let ctx = u32::try_from(rounded).ok()?.max(384);
+    if ctx >= 1500 { None } else { Some(ctx) }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +80,8 @@ pub struct WhisperConfig {
     pub language: String,
     pub threads: u32,
     pub audio_ctx: Option<u32>,
+    pub dynamic_audio_ctx: bool,
+    pub greedy: bool,
     pub timeout: Duration,
     pub memory_hard_limit_mb: u64,
 }
@@ -53,15 +92,28 @@ impl WhisperConfig {
     pub fn discover(models_dir: &Path, exe_dir: Option<&Path>, language: &str) -> Option<Self> {
         let executable_path = find_whisper_executable(models_dir, exe_dir)?;
         let model_path = find_whisper_model(models_dir)?;
+        let (audio_ctx, dynamic_audio_ctx) = parse_whisper_audio_ctx_env();
         Some(Self {
             executable_path,
             model_path,
             language: language.to_string(),
             threads: default_whisper_threads(),
-            audio_ctx: default_whisper_audio_ctx(),
+            audio_ctx,
+            dynamic_audio_ctx,
+            greedy: default_whisper_greedy(),
             timeout: DEFAULT_WHISPER_TIMEOUT,
             memory_hard_limit_mb: DEFAULT_WHISPER_MEMORY_LIMIT_MB,
         })
+    }
+
+    /// Returns a copy with `audio_ctx` dynamically sized for `duration_ms` when enabled and unset.
+    #[must_use]
+    pub fn for_audio_duration(&self, duration_ms: i64) -> Self {
+        let mut cfg = self.clone();
+        if cfg.audio_ctx.is_none() && cfg.dynamic_audio_ctx {
+            cfg.audio_ctx = compute_dynamic_audio_ctx(duration_ms);
+        }
+        cfg
     }
 
     /// CLI arguments passed to `whisper.cpp` `whisper-cli`.
@@ -79,6 +131,12 @@ impl WhisperConfig {
             "--no-timestamps".to_string(),
             "--no-prints".to_string(),
         ];
+        if self.greedy {
+            args.push("--beam-size".to_string());
+            args.push("1".to_string());
+            args.push("--best-of".to_string());
+            args.push("1".to_string());
+        }
         if let Some(ctx) = self.audio_ctx {
             args.push("--audio-ctx".to_string());
             args.push(ctx.to_string());
@@ -320,19 +378,58 @@ mod tests {
     }
 
     #[test]
-    fn cli_args_include_threads_and_optional_audio_ctx() {
+    fn cli_args_include_threads_greedy_and_optional_audio_ctx() {
         let cfg = WhisperConfig {
             executable_path: PathBuf::from("whisper-cli.exe"),
             model_path: PathBuf::from("ggml-large-v3-turbo-q4_0.bin"),
             language: "vi".to_string(),
             threads: 6,
             audio_ctx: Some(512),
+            dynamic_audio_ctx: true,
+            greedy: true,
             timeout: Duration::from_secs(10),
             memory_hard_limit_mb: 1536,
         };
         let args = cfg.cli_args(Path::new("voice.wav"));
         assert!(args.windows(2).any(|w| w == ["--threads", "6"]));
+        assert!(args.windows(2).any(|w| w == ["--beam-size", "1"]));
+        assert!(args.windows(2).any(|w| w == ["--best-of", "1"]));
         assert!(args.windows(2).any(|w| w == ["--audio-ctx", "512"]));
+    }
+
+    #[test]
+    fn compute_dynamic_audio_ctx_scales_short_clips_and_disables_for_long_or_empty() {
+        assert_eq!(compute_dynamic_audio_ctx(0), None);
+        assert_eq!(compute_dynamic_audio_ctx(-500), None);
+        assert_eq!(compute_dynamic_audio_ctx(3_000), Some(384));
+        assert_eq!(compute_dynamic_audio_ctx(8_000), Some(576));
+        assert_eq!(compute_dynamic_audio_ctx(12_000), Some(768));
+        assert_eq!(compute_dynamic_audio_ctx(20_000), None);
+
+        let base = WhisperConfig {
+            executable_path: PathBuf::from("whisper-cli.exe"),
+            model_path: PathBuf::from("ggml-large-v3-turbo-q4_0.bin"),
+            language: "vi".to_string(),
+            threads: 4,
+            audio_ctx: None,
+            dynamic_audio_ctx: true,
+            greedy: true,
+            timeout: Duration::from_secs(10),
+            memory_hard_limit_mb: 1536,
+        };
+        assert_eq!(base.for_audio_duration(3_000).audio_ctx, Some(384));
+
+        let fixed = WhisperConfig {
+            audio_ctx: Some(640),
+            ..base.clone()
+        };
+        assert_eq!(fixed.for_audio_duration(3_000).audio_ctx, Some(640));
+
+        let disabled = WhisperConfig {
+            dynamic_audio_ctx: false,
+            ..base
+        };
+        assert_eq!(disabled.for_audio_duration(3_000).audio_ctx, None);
     }
 
     #[cfg(unix)]
@@ -362,6 +459,8 @@ mod tests {
             language: "vi".to_string(),
             threads: 4,
             audio_ctx: None,
+            dynamic_audio_ctx: true,
+            greedy: true,
             timeout: Duration::from_secs(5),
             memory_hard_limit_mb: 512,
         };

@@ -109,6 +109,28 @@ pub struct ToastCopy {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxCopy {
+    pub empty: String,
+    pub count_label: String,
+    pub delete_action: String,
+    pub restore_action: String,
+    pub deleted_heading: String,
+    pub deleted_notice: String,
+    pub restored_notice: String,
+    pub pending_consent_banner: String,
+    pub dismiss_consent_banner: String,
+    pub source_hotkey: String,
+    pub source_voice: String,
+    pub source_image: String,
+    pub source_mobile: String,
+    pub source_import: String,
+    pub status_pending: String,
+    pub status_pending_consent: String,
+    pub status_structured: String,
+    pub status_discarded: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct I18nStrings {
     pub app: AppCopy,
     pub tray: TrayCopy,
@@ -118,6 +140,7 @@ pub struct I18nStrings {
     pub workspace: WorkspaceCopy,
     pub settings: SettingsCopy,
     pub toast: ToastCopy,
+    pub inbox: InboxCopy,
 }
 
 impl I18nStrings {

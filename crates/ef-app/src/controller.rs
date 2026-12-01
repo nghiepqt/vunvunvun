@@ -1,4 +1,4 @@
-use ef_core::{Affect, UserProfileRecord};
+use ef_core::{Affect, InboxItem, InboxStatus, UserProfileRecord};
 use ef_sidecar::WhisperConfig;
 use ef_storage::{
     ActivitySampleRepository, Database, InboxAttachmentRepository, InboxAudioRepository,
@@ -11,13 +11,15 @@ use ef_win32::{
     process_diagnostics, set_launch_at_login, show_toast_best_effort,
 };
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 use crate::capture;
 use crate::i18n::{I18nCatalog, Locale};
 use crate::ipc::{
-    ActivitySampleSummary, HotkeyConflictNotice, IpcRequest, IpcResponse, ShellStateSnapshot,
-    WorkspaceRoute,
+    ActivitySampleSummary, HotkeyConflictNotice, InboxItemView, IpcRequest, IpcResponse,
+    ShellStateSnapshot, WorkspaceRoute,
 };
+use crate::queue::{QueueDrainOutcome, StructuringQueueWorker};
 use crate::workspace_host::{WorkspaceEvent, WorkspaceHost};
 
 pub struct VoiceJobDone {
@@ -30,14 +32,13 @@ pub struct ShellController {
     inbox_repo: InboxRepository,
     attachment_repo: InboxAttachmentRepository,
     audio_repo: InboxAudioRepository,
-    #[allow(dead_code)]
-    profile_repo: UserProfileRepository,
     profile_record: UserProfileRecord,
     paths: AppPaths,
     catalog: I18nCatalog,
     shell: NativeShell,
     workspace: WorkspaceHost,
     activity: ActivityMonitor,
+    structuring_queue: StructuringQueueWorker,
     voice_done_tx: mpsc::Sender<VoiceJobDone>,
     route: WorkspaceRoute,
     locale: Locale,
@@ -68,6 +69,7 @@ impl ShellController {
         workspace: WorkspaceHost,
         activity: ActivityMonitor,
         voice_done_tx: mpsc::Sender<VoiceJobDone>,
+        queue_updated_tx: mpsc::Sender<QueueDrainOutcome>,
         profile_record: UserProfileRecord,
         locale: Locale,
         theme: ThemeId,
@@ -78,6 +80,11 @@ impl ShellController {
         let attachment_repo = InboxAttachmentRepository::new(db.clone());
         let audio_repo = InboxAudioRepository::new(db.clone());
         let profile_repo = UserProfileRepository::new(db.clone());
+        let structuring_queue = StructuringQueueWorker::spawn(
+            inbox_repo.clone(),
+            profile_repo.clone(),
+            queue_updated_tx,
+        );
         let launch_at_login = get_launch_at_login(paths.is_packaged);
         let initial_proc = current_foreground_process_name()
             .map(|(_, _, name)| name)
@@ -89,13 +96,13 @@ impl ShellController {
             inbox_repo,
             attachment_repo,
             audio_repo,
-            profile_repo,
             profile_record,
             paths,
             catalog,
             shell,
             workspace,
             activity,
+            structuring_queue,
             voice_done_tx,
             route: WorkspaceRoute::Workspace,
             locale,
@@ -203,6 +210,7 @@ impl ShellController {
                                         .clone(),
                                 )
                             };
+                        self.structuring_queue.notify();
                     }
                     Err(err) => {
                         tracing::error!(error = %err, "Failed to persist F1 text capture");
@@ -244,6 +252,7 @@ impl ShellController {
                             } else {
                                 Some(fallback_label)
                             };
+                        self.structuring_queue.notify();
                     }
                     Err(err) => {
                         tracing::error!(error = %err, "Failed to persist F1 image capture");
@@ -445,6 +454,61 @@ impl ShellController {
                 self.route = route;
                 self.push_state().await;
             }
+            IpcRequest::DeleteInboxItem { id } => {
+                if let Some(uuid) = self.parse_inbox_uuid(&id) {
+                    match self.inbox_repo.delete(uuid).await {
+                        Ok(()) => {
+                            self.status_message = Some(
+                                self.catalog
+                                    .for_locale(self.locale)
+                                    .inbox
+                                    .deleted_notice
+                                    .clone(),
+                            );
+                            self.push_state().await;
+                        }
+                        Err(err) => {
+                            self.workspace.push_response(IpcResponse::Error {
+                                message: err.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            IpcRequest::RestoreInboxItem { id } => {
+                if let Some(uuid) = self.parse_inbox_uuid(&id) {
+                    match self.inbox_repo.restore(uuid).await {
+                        Ok(()) => {
+                            self.structuring_queue.notify();
+                            self.status_message = Some(
+                                self.catalog
+                                    .for_locale(self.locale)
+                                    .inbox
+                                    .restored_notice
+                                    .clone(),
+                            );
+                            self.push_state().await;
+                        }
+                        Err(err) => {
+                            self.workspace.push_response(IpcResponse::Error {
+                                message: err.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn parse_inbox_uuid(&self, raw: &str) -> Option<Uuid> {
+        match Uuid::parse_str(raw) {
+            Ok(uuid) => Some(uuid),
+            Err(err) => {
+                self.workspace.push_response(IpcResponse::Error {
+                    message: format!("invalid inbox item id: {err}"),
+                });
+                None
+            }
         }
     }
 
@@ -479,7 +543,24 @@ impl ShellController {
                 idle_sec: s.idle_sec,
             })
             .collect();
-        let inbox_count = self.inbox_repo.count_active().await.unwrap_or(0);
+        let active_items = self.inbox_repo.list_active(None).await.unwrap_or_default();
+        let inbox_count = u64::try_from(active_items.len()).unwrap_or(0);
+        let pending_consent_count = u64::try_from(
+            active_items
+                .iter()
+                .filter(|item| item.status == InboxStatus::PendingConsent)
+                .count(),
+        )
+        .unwrap_or(0);
+        let inbox_items = active_items.into_iter().map(map_inbox_item_view).collect();
+        let deleted_inbox_items = self
+            .inbox_repo
+            .list_deleted(20)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(map_inbox_item_view)
+            .collect();
         let voice_model_ready = self.discover_whisper_config().is_some();
         let diag = process_diagnostics();
         let working_set_mb_tenths = (diag.working_set_mb() * 10.0).round().max(0.0) as u64;
@@ -499,6 +580,9 @@ impl ShellController {
             nudge_hotkey: self.nudge_hotkey.to_string(),
             hotkey_conflicts: self.hotkey_conflicts.clone(),
             inbox_count,
+            pending_consent_count,
+            inbox_items,
+            deleted_inbox_items,
             last_capture_preview: self.last_capture_preview.clone(),
             last_wake_latency_ms: self.last_wake_latency_ms,
             recent_samples,
@@ -537,12 +621,21 @@ impl ShellController {
                             .clone(),
                     )
                 };
+                self.structuring_queue.notify();
             }
             Err(err) => {
                 tracing::error!(error = %err, "Failed to persist voice capture");
                 self.status_message = Some(err);
             }
         }
+        self.push_state().await;
+    }
+
+    pub async fn handle_queue_updated(&mut self, outcome: QueueDrainOutcome) {
+        tracing::debug!(
+            parked_for_consent = outcome.parked_for_consent,
+            "Background structuring queue updated inbox items"
+        );
         self.push_state().await;
     }
 
@@ -561,6 +654,7 @@ impl ShellController {
         self.workspace.shutdown();
         self.shell.shutdown();
         self.activity.shutdown();
+        self.structuring_queue.shutdown().await;
         drop(self.db);
     }
 
@@ -651,6 +745,17 @@ impl ShellController {
     }
 }
 
+fn map_inbox_item_view(item: InboxItem) -> InboxItemView {
+    InboxItemView {
+        id: item.id.to_string(),
+        raw_text: item.raw_text,
+        source: item.source,
+        status: item.status,
+        created_at: item.created_at,
+        deleted_at: item.sync.deleted_at,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ef_core::{InboxSource, MotionLevel, UserProfile};
@@ -706,6 +811,7 @@ mod tests {
         let (act_tx, _act_rx) = mpsc::channel(ACTIVITY_EVENT_CHANNEL_CAPACITY);
         let activity = ActivityMonitor::start(act_tx).expect("start activity");
         let (voice_done_tx, voice_done_rx) = mpsc::channel(16);
+        let (queue_tx, _queue_rx) = mpsc::channel(16);
 
         let ctrl = ShellController::new(
             db,
@@ -715,6 +821,7 @@ mod tests {
             workspace,
             activity,
             voice_done_tx,
+            queue_tx,
             profile_record,
             Locale::En,
             ThemeId::StandardLight,
@@ -991,6 +1098,59 @@ mod tests {
         let snap = ctrl.build_snapshot().await;
         assert_eq!(snap.inbox_count, 1);
         assert!(wav_path.is_file());
+        ctrl.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn delete_and_restore_inbox_item_ipc_roundtrip_via_oplog() {
+        let mut ctrl = make_test_controller().await;
+        ctrl.handle_shell_event(ShellEvent::CaptureSubmitted {
+            text: "First thought".to_string(),
+        })
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        ctrl.handle_shell_event(ShellEvent::CaptureSubmitted {
+            text: "Second thought".to_string(),
+        })
+        .await;
+
+        let snap_initial = ctrl.build_snapshot().await;
+        assert_eq!(snap_initial.inbox_count, 2);
+        assert_eq!(snap_initial.inbox_items.len(), 2);
+        assert_eq!(snap_initial.inbox_items[0].raw_text, "Second thought");
+        assert_eq!(snap_initial.inbox_items[1].raw_text, "First thought");
+        assert!(snap_initial.deleted_inbox_items.is_empty());
+
+        let second_id = snap_initial.inbox_items[0].id.clone();
+        ctrl.handle_ipc_request(IpcRequest::DeleteInboxItem {
+            id: second_id.clone(),
+        })
+        .await;
+
+        let snap_deleted = ctrl.build_snapshot().await;
+        assert_eq!(snap_deleted.inbox_count, 1);
+        assert_eq!(snap_deleted.inbox_items[0].raw_text, "First thought");
+        assert_eq!(snap_deleted.deleted_inbox_items.len(), 1);
+        assert_eq!(snap_deleted.deleted_inbox_items[0].id, second_id);
+        assert!(snap_deleted.deleted_inbox_items[0].deleted_at.is_some());
+
+        ctrl.handle_ipc_request(IpcRequest::RestoreInboxItem {
+            id: second_id.clone(),
+        })
+        .await;
+
+        let snap_restored = ctrl.build_snapshot().await;
+        assert_eq!(snap_restored.inbox_count, 2);
+        assert_eq!(snap_restored.inbox_items[0].raw_text, "Second thought");
+        assert!(snap_restored.deleted_inbox_items.is_empty());
+
+        let uuid = Uuid::parse_str(&second_id).expect("valid uuid");
+        let ops = ctrl.db.list_unsynced_ops().await.expect("list ops");
+        assert!(
+            ops.iter().filter(|op| op.entity_id == uuid).count() >= 3,
+            "create, delete, and restore must all record into op_log"
+        );
+
         ctrl.shutdown().await;
     }
 }

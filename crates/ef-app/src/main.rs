@@ -5,6 +5,7 @@ mod capture;
 mod controller;
 mod i18n;
 mod ipc;
+mod queue;
 mod workspace_host;
 
 use std::fs::OpenOptions;
@@ -294,6 +295,7 @@ async fn main() {
     let (ws_tx, mut ws_rx) = mpsc::channel(WORKSPACE_EVENT_CHANNEL_CAPACITY);
     let workspace = WorkspaceHost::new(paths.local_data_dir.join("webview2"), ws_tx);
     let (voice_done_tx, mut voice_done_rx) = mpsc::channel(32);
+    let (queue_tx, mut queue_rx) = mpsc::channel(32);
 
     let mut controller = ShellController::new(
         db,
@@ -303,6 +305,7 @@ async fn main() {
         workspace,
         activity,
         voice_done_tx,
+        queue_tx,
         profile_record.clone(),
         locale,
         theme,
@@ -352,6 +355,9 @@ async fn main() {
             }
             Some(done) = voice_done_rx.recv() => {
                 controller.handle_voice_job_done(done).await;
+            }
+            Some(outcome) = queue_rx.recv() => {
+                controller.handle_queue_updated(outcome).await;
             }
             _ = sample_interval.tick() => {
                 controller.record_activity_tick().await;

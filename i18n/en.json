@@ -76,5 +76,25 @@
   "toast": {
     "hotkey_conflict_title": "Vun shortcut already in use",
     "hotkey_conflict_body": "Another app is using {binding}. Open Settings to pick another shortcut."
+  },
+  "inbox": {
+    "empty": "Nothing in your inbox yet. Press Ctrl+Shift+Space anytime to capture a thought.",
+    "count_label": "{count} items",
+    "delete_action": "Delete",
+    "restore_action": "Restore",
+    "deleted_heading": "Recently deleted",
+    "deleted_notice": "Moved item to recently deleted.",
+    "restored_notice": "Restored item to inbox.",
+    "pending_consent_banner": "{count} captured item(s) are waiting for cloud structuring permission. Your local notes stay safe until you choose in Settings.",
+    "dismiss_consent_banner": "Dismiss",
+    "source_hotkey": "Text",
+    "source_voice": "Voice",
+    "source_image": "Image",
+    "source_mobile": "Mobile",
+    "source_import": "Import",
+    "status_pending": "Saved locally",
+    "status_pending_consent": "Waiting for consent",
+    "status_structured": "Structured",
+    "status_discarded": "Discarded"
   }
 }

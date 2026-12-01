@@ -166,7 +166,8 @@ pub async fn persist_voice_capture(
     let safe_duration = Some(duration_ms.max(0));
 
     if let Some(cfg) = whisper_config {
-        match transcribe_wav(&cfg, &wav_path).await {
+        let effective_cfg = cfg.for_audio_duration(duration_ms);
+        match transcribe_wav(&effective_cfg, &wav_path).await {
             Ok(out) => {
                 inbox_repo
                     .create(inbox_id, out.text.clone(), InboxSource::Voice)
@@ -299,6 +300,8 @@ mod tests {
             language: "vi".to_string(),
             threads: 4,
             audio_ctx: None,
+            dynamic_audio_ctx: true,
+            greedy: true,
             timeout: Duration::from_secs(5),
             memory_hard_limit_mb: 512,
         }
