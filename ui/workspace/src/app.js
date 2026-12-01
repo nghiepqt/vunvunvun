@@ -22,6 +22,7 @@
     el("app-greeting").textContent = s.workspace.greeting;
     el("status-line").textContent = s.workspace.greeting;
     el("btn-quick-capture").textContent = s.workspace.trigger_capture;
+    el("btn-voice-capture").textContent = s.workspace.trigger_voice_capture;
     el("btn-test-nudge").textContent = s.workspace.test_nudge;
 
     el("heading-now").textContent = s.workspace.blocks.now;
@@ -91,6 +92,14 @@
     el("label-launch-at-login").textContent = s.workspace.launch_at_login_label;
     el("note-launch-at-login").textContent = s.workspace.launch_at_login_note;
 
+    const chkRetainVoice = el("chk-retain-voice-audio");
+    chkRetainVoice.checked = Boolean(snapshot.retain_voice_audio);
+    el("label-retain-voice-audio").textContent = s.workspace.retain_voice_audio_label;
+    el("note-retain-voice-audio").textContent = s.workspace.retain_voice_audio_note;
+    el("voice-model-status").textContent = snapshot.voice_model_ready
+      ? s.workspace.voice_model_ready
+      : s.workspace.voice_model_missing;
+
     el("label-theme").textContent = s.workspace.theme_label;
     el("select-theme").value = snapshot.theme;
 
@@ -100,6 +109,10 @@
     el("label-capture-hotkey").textContent = s.hotkey.capture_label;
     el("input-capture-hotkey").value = snapshot.capture_hotkey;
     el("btn-rebind-capture").textContent = s.hotkey.rebind_action;
+
+    el("label-voice-hotkey").textContent = s.hotkey.voice_label;
+    el("input-voice-hotkey").value = snapshot.voice_hotkey;
+    el("btn-rebind-voice").textContent = s.hotkey.rebind_action;
 
     el("label-nudge-hotkey").textContent = s.hotkey.nudge_label;
     el("input-nudge-hotkey").value = snapshot.nudge_hotkey;
@@ -130,6 +143,10 @@
       sendIpc({ type: "trigger_capture" });
     });
 
+    el("btn-voice-capture").addEventListener("click", () => {
+      sendIpc({ type: "trigger_voice_capture" });
+    });
+
     el("btn-test-nudge").addEventListener("click", () => {
       sendIpc({ type: "show_test_nudge" });
     });
@@ -142,6 +159,13 @@
       sendIpc({
         type: "set_launch_at_login",
         enabled: Boolean(ev.target.checked),
+      });
+    });
+
+    el("chk-retain-voice-audio").addEventListener("change", (ev) => {
+      sendIpc({
+        type: "set_retain_voice_audio",
+        retain: Boolean(ev.target.checked),
       });
     });
 
@@ -159,6 +183,15 @@
         type: "rebind_hotkey",
         kind: "capture",
         binding: el("input-capture-hotkey").value,
+      });
+    });
+
+    el("form-voice-hotkey").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      sendIpc({
+        type: "rebind_hotkey",
+        kind: "voice_capture",
+        binding: el("input-voice-hotkey").value,
       });
     });
 

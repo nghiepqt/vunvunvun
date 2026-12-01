@@ -11,6 +11,7 @@ use crate::Win32Error;
 pub enum HotkeyKind {
     Capture = 1,
     FocusNudge = 2,
+    VoiceCapture = 3,
 }
 
 impl HotkeyKind {
@@ -24,6 +25,7 @@ impl HotkeyKind {
         match id {
             1 => Some(Self::Capture),
             2 => Some(Self::FocusNudge),
+            3 => Some(Self::VoiceCapture),
             _ => None,
         }
     }
@@ -62,6 +64,18 @@ impl HotkeyBinding {
             shift: true,
             win: false,
             vk_code: 0x4E,
+        }
+    }
+
+    /// Default F1 voice capture shortcut: `Ctrl+Alt+Space`.
+    #[must_use]
+    pub const fn default_voice_capture() -> Self {
+        Self {
+            ctrl: true,
+            alt: true,
+            shift: false,
+            win: false,
+            vk_code: 0x20,
         }
     }
 
@@ -362,6 +376,15 @@ mod tests {
                 .parse::<HotkeyBinding>()
                 .expect("parse nudge"),
             nudge
+        );
+
+        let voice = HotkeyBinding::default_voice_capture();
+        assert_eq!(voice.to_string(), "Ctrl+Alt+Space");
+        assert_eq!(
+            "ctrl + alt + space"
+                .parse::<HotkeyBinding>()
+                .expect("parse voice"),
+            voice
         );
     }
 

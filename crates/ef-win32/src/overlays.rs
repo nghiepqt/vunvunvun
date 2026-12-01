@@ -1,6 +1,7 @@
 #[cfg(windows)]
 pub(crate) mod windows_overlays {
     use std::ffi::c_void;
+    use std::path::PathBuf;
     use std::time::Instant;
 
     use tokio::sync::mpsc;
@@ -23,7 +24,7 @@ pub(crate) mod windows_overlays {
         EM_SETEVENTMASK, ENM_CHANGE, MSFTEDIT_CLASS, SCF_ALL, SCF_DEFAULT,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN,
+        GetKeyState, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_M, VK_MENU, VK_RETURN,
         VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP, VK_V,
     };
     use windows::Win32::UI::Shell::{
@@ -46,6 +47,8 @@ pub(crate) mod windows_overlays {
     use windows::core::PCWSTR;
 
     use crate::Win32Error;
+    use crate::activity::current_unix_ms;
+    use crate::audio::VoiceRecorder;
     use crate::dpi::{
         ScreenRect, compute_capture_rect, compute_nudge_rect, monitor_for_cursor, scale_dip,
     };
@@ -62,8 +65,10 @@ pub(crate) mod windows_overlays {
     const RICHEDIT_SUBCLASS_ID: usize = 1;
     const NUDGE_SHRINK_SUBCLASS_ID: usize = 2;
     const NUDGE_DISMISS_SUBCLASS_ID: usize = 3;
+    const VOICE_BTN_SUBCLASS_ID: usize = 4;
     const BTN_SHRINK_ID: usize = 201;
     const BTN_NOT_NOW_ID: usize = 202;
+    const BTN_VOICE_TOGGLE_ID: usize = 203;
     const CAPTURE_PULSE_TIMER_ID: usize = 401;
     const CAPTURE_PULSE_MS: u32 = 90;
 
@@ -150,6 +155,27 @@ pub(crate) mod windows_overlays {
         }
     }
 
+    fn set_live_setting_polite(hwnd: HWND) {
+        if hwnd.is_invalid() {
+            return;
+        }
+        // SAFETY: Best-effort COM property registration (`LiveSetting = Polite (1)`) for screen readers.
+        if let Ok(acc_props) = unsafe {
+            CoCreateInstance::<_, IAccPropServices>(&CLSID_AccPropServices, None, CLSCTX_ALL)
+        } {
+            let polite = windows::core::VARIANT::from(1i32);
+            let _ = unsafe {
+                acc_props.SetHwndProp(
+                    hwnd,
+                    OBJID_CLIENT.0 as u32,
+                    0,
+                    LiveSetting_Property_GUID,
+                    &polite,
+                )
+            };
+        }
+    }
+
     fn apply_richedit_colors(edit_hwnd: HWND, colors: OverlayColors) {
         if edit_hwnd.is_invalid() {
             return;
@@ -209,12 +235,20 @@ pub(crate) mod windows_overlays {
         hwnd: HWND,
         edit_hwnd: HWND,
         hint_hwnd: HWND,
+        voice_btn_hwnd: HWND,
         saved_foreground: Option<HWND>,
         visible: bool,
         pulse_active: bool,
         ime_composing: bool,
         feedback_style: CaptureFeedbackStyle,
         placeholder: String,
+        hint_default: String,
+        voice_recording_text: String,
+        voice_btn_start_text: String,
+        voice_btn_stop_text: String,
+        temp_dir: PathBuf,
+        voice_recorder: Option<VoiceRecorder>,
+        voice_seq: u64,
         dpi: u32,
         colors: OverlayColors,
         bg_brush: HBRUSH,
@@ -271,13 +305,18 @@ pub(crate) mod windows_overlays {
                 self.font_hint = create_ui_font(self.dpi, 12);
                 apply_font(self.edit_hwnd, self.font_edit);
                 apply_font(self.hint_hwnd, self.font_hint);
+                apply_font(self.voice_btn_hwnd, self.font_hint);
 
                 let pad = scale_dip(14, self.dpi);
-                let hint_h = scale_dip(22, self.dpi);
-                let w = rect.width().max(200);
-                let h = rect.height().max(96);
-                let edit_h = (h - pad * 3 - hint_h).max(36);
-                let inner_w = (w - pad * 2).max(120);
+                let bottom_h = scale_dip(28, self.dpi);
+                let gap = scale_dip(8, self.dpi);
+                let voice_btn_w = scale_dip(148, self.dpi);
+                let w = rect.width().max(240);
+                let h = rect.height().max(108);
+                let edit_h = (h - pad * 3 - bottom_h).max(36);
+                let inner_w = (w - pad * 2).max(160);
+                let hint_w = (inner_w - voice_btn_w - gap).max(80);
+                let bottom_y = pad * 2 + edit_h;
 
                 let _ = SetWindowPos(
                     self.edit_hwnd,
@@ -292,9 +331,18 @@ pub(crate) mod windows_overlays {
                     self.hint_hwnd,
                     None,
                     pad,
-                    pad * 2 + edit_h,
-                    inner_w,
-                    hint_h,
+                    bottom_y + scale_dip(3, self.dpi),
+                    hint_w,
+                    bottom_h,
+                    Default::default(),
+                );
+                let _ = SetWindowPos(
+                    self.voice_btn_hwnd,
+                    None,
+                    pad + hint_w + gap,
+                    bottom_y,
+                    voice_btn_w,
+                    bottom_h,
                     Default::default(),
                 );
             }
@@ -367,7 +415,90 @@ pub(crate) mod windows_overlays {
             apply_richedit_colors(self.edit_hwnd, self.colors);
         }
 
+        fn apply_voice_ui(&self, recording: bool) {
+            if recording {
+                set_hwnd_text(self.hint_hwnd, &self.voice_recording_text);
+                set_hwnd_text(self.voice_btn_hwnd, &self.voice_btn_stop_text);
+            } else {
+                set_hwnd_text(self.hint_hwnd, &self.hint_default);
+                set_hwnd_text(self.voice_btn_hwnd, &self.voice_btn_start_text);
+            }
+        }
+
+        fn show_voice(&mut self) {
+            self.show();
+            self.start_voice_recording();
+        }
+
+        fn start_voice_recording(&mut self) {
+            if !self.visible || self.pulse_active || self.voice_recorder.is_some() {
+                return;
+            }
+            self.voice_seq = self.voice_seq.wrapping_add(1);
+            let wav_path = self.temp_dir.join(format!(
+                "voice-{}-{}.wav",
+                current_unix_ms(),
+                self.voice_seq
+            ));
+            match VoiceRecorder::start(wav_path) {
+                Ok(rec) => {
+                    self.voice_recorder = Some(rec);
+                    self.apply_voice_ui(true);
+                    // SAFETY: Polite UIA live-region announcement so screen readers announce recording state.
+                    unsafe {
+                        NotifyWinEvent(
+                            EVENT_OBJECT_LIVEREGIONCHANGED,
+                            self.hint_hwnd,
+                            OBJID_CLIENT.0,
+                            0,
+                        );
+                        let _ = InvalidateRect(self.hwnd, None, true);
+                    }
+                }
+                Err(err) => {
+                    // Silent degradation to text mode with zero error dialog (`PHASE-03` §2).
+                    self.apply_voice_ui(false);
+                    let _ = unsafe { SetFocus(self.edit_hwnd) };
+                    let _ = self.event_tx.try_send(ShellEvent::VoiceDegradedToText {
+                        reason: err.to_string(),
+                    });
+                }
+            }
+        }
+
+        fn stop_and_commit_voice(&mut self) {
+            let Some(rec) = self.voice_recorder.take() else {
+                return;
+            };
+            self.apply_voice_ui(false);
+            match rec.stop_and_save() {
+                Ok(audio) if audio.sample_count > 0 => {
+                    let _ = self.event_tx.try_send(ShellEvent::CaptureVoiceSubmitted {
+                        audio_path: audio.file_path,
+                        duration_ms: audio.duration_ms,
+                    });
+                    self.trigger_confirm_or_hide();
+                }
+                _ => {
+                    self.finish_hide();
+                    let _ = self.event_tx.try_send(ShellEvent::CaptureDismissed);
+                }
+            }
+        }
+
+        fn toggle_voice_recording(&mut self) {
+            if self.voice_recorder.is_some() {
+                self.stop_and_commit_voice();
+            } else {
+                self.start_voice_recording();
+            }
+        }
+
         fn finish_hide(&mut self) {
+            if let Some(rec) = self.voice_recorder.take() {
+                rec.cancel();
+            }
+            self.apply_voice_ui(false);
             // SAFETY: Stop any active confirmation border pulse timer.
             let _ = unsafe { KillTimer(self.hwnd, CAPTURE_PULSE_TIMER_ID) };
             self.pulse_active = false;
@@ -447,7 +578,10 @@ pub(crate) mod windows_overlays {
 
     impl Drop for CaptureState {
         fn drop(&mut self) {
-            // SAFETY: Free owned GDI brushes/fonts, kill timer, and remove subclass.
+            if let Some(rec) = self.voice_recorder.take() {
+                rec.cancel();
+            }
+            // SAFETY: Free owned GDI brushes/fonts, kill timer, and remove subclasses.
             unsafe {
                 let _ = KillTimer(self.hwnd, CAPTURE_PULSE_TIMER_ID);
                 if !self.edit_hwnd.is_invalid() {
@@ -455,6 +589,13 @@ pub(crate) mod windows_overlays {
                         self.edit_hwnd,
                         Some(richedit_subclass_proc),
                         RICHEDIT_SUBCLASS_ID,
+                    );
+                }
+                if !self.voice_btn_hwnd.is_invalid() {
+                    let _ = RemoveWindowSubclass(
+                        self.voice_btn_hwnd,
+                        Some(voice_btn_subclass_proc),
+                        VOICE_BTN_SUBCLASS_ID,
                     );
                 }
                 if !self.bg_brush.is_invalid() {
@@ -538,8 +679,33 @@ pub(crate) mod windows_overlays {
                         if dw_ref_data != 0 {
                             // SAFETY: `dw_ref_data` points to live `CaptureState`.
                             let state = unsafe { &mut *(dw_ref_data as *mut CaptureState) };
-                            state.commit_text();
+                            if state.voice_recorder.is_some() {
+                                state.stop_and_commit_voice();
+                            } else {
+                                state.commit_text();
+                            }
                         }
+                        return LRESULT(0);
+                    }
+                }
+                if vk == VK_TAB.0 && dw_ref_data != 0 {
+                    // SAFETY: Move keyboard focus to the Voice toggle button.
+                    let state = unsafe { &*(dw_ref_data as *const CaptureState) };
+                    if !state.voice_btn_hwnd.is_invalid() {
+                        let _ = unsafe { SetFocus(state.voice_btn_hwnd) };
+                    }
+                    return LRESULT(0);
+                }
+                if vk == VK_M.0 && dw_ref_data != 0 {
+                    // SAFETY: Ctrl+M toggles voice recording inside F1 overlay.
+                    let ctrl_down =
+                        (unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } as u16 & 0x8000) != 0;
+                    let alt_down =
+                        (unsafe { GetKeyState(i32::from(VK_MENU.0)) } as u16 & 0x8000) != 0;
+                    if ctrl_down && !alt_down {
+                        // SAFETY: `dw_ref_data` points to live `CaptureState`.
+                        let state = unsafe { &mut *(dw_ref_data as *mut CaptureState) };
+                        state.toggle_voice_recording();
                         return LRESULT(0);
                     }
                 }
@@ -621,6 +787,33 @@ pub(crate) mod windows_overlays {
         unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
     }
 
+    unsafe extern "system" fn voice_btn_subclass_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _uid_subclass: usize,
+        dw_ref_data: usize,
+    ) -> LRESULT {
+        if msg == WM_KEYDOWN && dw_ref_data != 0 {
+            let vk = u16::try_from(wparam.0).unwrap_or(0);
+            // SAFETY: `dw_ref_data` points to live `CaptureState` owned by parent `HWND`.
+            let state = unsafe { &mut *(dw_ref_data as *mut CaptureState) };
+            if vk == VK_ESCAPE.0 {
+                state.cancel();
+                return LRESULT(0);
+            }
+            if vk == VK_TAB.0 {
+                if !state.edit_hwnd.is_invalid() {
+                    let _ = unsafe { SetFocus(state.edit_hwnd) };
+                }
+                return LRESULT(0);
+            }
+        }
+        // SAFETY: Forward unhandled messages (including Space/Enter click & UIA) to BUTTON proc.
+        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+
     unsafe extern "system" fn capture_wnd_proc(
         hwnd: HWND,
         msg: u32,
@@ -688,12 +881,17 @@ pub(crate) mod windows_overlays {
             }
             WM_COMMAND => {
                 if !ptr.is_null() {
+                    let id = wparam.0 & 0xFFFF;
                     let code = u32::try_from((wparam.0 >> 16) & 0xFFFF).unwrap_or(0);
+                    // SAFETY: `ptr` is valid while `hwnd` lives.
+                    let state = unsafe { &mut *ptr };
                     if code == EN_CHANGE {
-                        // SAFETY: `ptr` is valid while `hwnd` lives.
-                        let state = unsafe { &*ptr };
                         // SAFETY: Repaint RichEdit when text changes so faint placeholder toggles cleanly.
                         let _ = unsafe { InvalidateRect(state.edit_hwnd, None, false) };
+                        return LRESULT(0);
+                    }
+                    if code == BN_CLICKED && id == BTN_VOICE_TOGGLE_ID {
+                        state.toggle_voice_recording();
                         return LRESULT(0);
                     }
                 }
@@ -718,6 +916,19 @@ pub(crate) mod windows_overlays {
                     let hdc = HDC(wparam.0 as *mut c_void);
                     unsafe {
                         SetTextColor(hdc, COLORREF(state.colors.text_muted.to_colorref()));
+                        SetBkColor(hdc, COLORREF(state.colors.bg_canvas.to_colorref()));
+                        SetBkMode(hdc, TRANSPARENT);
+                    }
+                    return LRESULT(state.bg_brush.0 as isize);
+                }
+            }
+            WM_CTLCOLORBTN => {
+                if !ptr.is_null() && !is_high_contrast_enabled() {
+                    // SAFETY: `ptr` is valid; match voice button background with canvas.
+                    let state = unsafe { &*ptr };
+                    let hdc = HDC(wparam.0 as *mut c_void);
+                    unsafe {
+                        SetTextColor(hdc, COLORREF(state.colors.text_primary.to_colorref()));
                         SetBkColor(hdc, COLORREF(state.colors.bg_canvas.to_colorref()));
                         SetBkMode(hdc, TRANSPARENT);
                     }
@@ -1143,6 +1354,7 @@ pub(crate) mod windows_overlays {
         nudge_not_now_hwnd: HWND,
         capture_hint_hwnd: HWND,
         capture_edit_hwnd: HWND,
+        capture_voice_btn_hwnd: HWND,
     }
 
     impl OverlayHost {
@@ -1150,6 +1362,7 @@ pub(crate) mod windows_overlays {
             theme: ThemeId,
             copy: &ShellCopy,
             feedback_style: CaptureFeedbackStyle,
+            temp_dir: PathBuf,
             event_tx: mpsc::Sender<ShellEvent>,
         ) -> Result<Self, Win32Error> {
             // SAFETY: Query module instance and load `msftedit.dll` for `MSFTEDIT_CLASS`.
@@ -1259,16 +1472,47 @@ pub(crate) mod windows_overlays {
             }
             .map_err(|e| Win32Error::api("CreateWindowExW(Hint)", e.to_string()))?;
 
+            set_live_setting_polite(capture_hint_hwnd);
+
+            let voice_btn_w = to_wide_null(&copy.capture_voice_button);
+            let capture_voice_btn_hwnd = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    PCWSTR::from_raw(button_cls.as_ptr()),
+                    PCWSTR::from_raw(voice_btn_w.as_ptr()),
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
+                    0,
+                    0,
+                    148,
+                    28,
+                    capture_hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::HMENU(
+                        BTN_VOICE_TOGGLE_ID as *mut c_void,
+                    ),
+                    hinstance,
+                    None,
+                )
+            }
+            .map_err(|e| Win32Error::api("CreateWindowExW(VoiceButton)", e.to_string()))?;
+
             let mut cap_state = Box::new(CaptureState {
                 hwnd: capture_hwnd,
                 edit_hwnd: capture_edit_hwnd,
                 hint_hwnd: capture_hint_hwnd,
+                voice_btn_hwnd: capture_voice_btn_hwnd,
                 saved_foreground: None,
                 visible: false,
                 pulse_active: false,
                 ime_composing: false,
                 feedback_style,
                 placeholder: copy.capture_placeholder.clone(),
+                hint_default: copy.capture_hint.clone(),
+                voice_recording_text: copy.capture_voice_recording.clone(),
+                voice_btn_start_text: copy.capture_voice_button.clone(),
+                voice_btn_stop_text: copy.capture_voice_stop_button.clone(),
+                temp_dir,
+                voice_recorder: None,
+                voice_seq: 0,
                 dpi: monitor.dpi,
                 colors,
                 bg_brush: unsafe { CreateSolidBrush(COLORREF(colors.bg_canvas.to_colorref())) },
@@ -1285,14 +1529,20 @@ pub(crate) mod windows_overlays {
             cap_state.apply_theme(theme);
             cap_state.layout(cap_rect, monitor.dpi);
             let cap_ptr = Box::into_raw(cap_state);
-            // SAFETY: Attach `CaptureState` to `capture_hwnd`, subclass RichEdit, enable `ENM_CHANGE`,
-            // and allow dragged image files via `WM_DROPFILES`.
+            // SAFETY: Attach `CaptureState` to `capture_hwnd`, subclass RichEdit & Voice button,
+            // enable `ENM_CHANGE`, and allow dragged image files via `WM_DROPFILES`.
             unsafe {
                 SetWindowLongPtrW(capture_hwnd, GWLP_USERDATA, cap_ptr as isize);
                 let _ = SetWindowSubclass(
                     capture_edit_hwnd,
                     Some(richedit_subclass_proc),
                     RICHEDIT_SUBCLASS_ID,
+                    cap_ptr as usize,
+                );
+                let _ = SetWindowSubclass(
+                    capture_voice_btn_hwnd,
+                    Some(voice_btn_subclass_proc),
+                    VOICE_BTN_SUBCLASS_ID,
                     cap_ptr as usize,
                 );
                 let _ = SendMessageW(
@@ -1385,21 +1635,7 @@ pub(crate) mod windows_overlays {
             .map_err(|e| Win32Error::api("CreateWindowExW(NudgeNotNow)", e.to_string()))?;
 
             // Configure UIA LiveSetting = Polite (1) via `IAccPropServices` on `nudge_label_hwnd`.
-            // SAFETY: Best-effort COM property registration for screen reader polite announcement.
-            if let Ok(acc_props) = unsafe {
-                CoCreateInstance::<_, IAccPropServices>(&CLSID_AccPropServices, None, CLSCTX_ALL)
-            } {
-                let polite = windows::core::VARIANT::from(1i32);
-                let _ = unsafe {
-                    acc_props.SetHwndProp(
-                        nudge_label_hwnd,
-                        OBJID_CLIENT.0 as u32,
-                        0,
-                        LiveSetting_Property_GUID,
-                        &polite,
-                    )
-                };
-            }
+            set_live_setting_polite(nudge_label_hwnd);
 
             let mut nudge_state = Box::new(NudgeState {
                 hwnd: nudge_hwnd,
@@ -1443,6 +1679,7 @@ pub(crate) mod windows_overlays {
                 nudge_not_now_hwnd,
                 capture_hint_hwnd,
                 capture_edit_hwnd,
+                capture_voice_btn_hwnd,
             })
         }
 
@@ -1452,6 +1689,15 @@ pub(crate) mod windows_overlays {
                 unsafe { GetWindowLongPtrW(self.capture_hwnd, GWLP_USERDATA) } as *mut CaptureState;
             if !ptr.is_null() {
                 unsafe { (&mut *ptr).show() };
+            }
+        }
+
+        pub(crate) fn show_capture_voice(&self) {
+            // SAFETY: Called on `ef-win32-shell` thread owning `capture_hwnd`.
+            let ptr =
+                unsafe { GetWindowLongPtrW(self.capture_hwnd, GWLP_USERDATA) } as *mut CaptureState;
+            if !ptr.is_null() {
+                unsafe { (&mut *ptr).show_voice() };
             }
         }
 
@@ -1499,12 +1745,19 @@ pub(crate) mod windows_overlays {
             let cap_ptr =
                 unsafe { GetWindowLongPtrW(self.capture_hwnd, GWLP_USERDATA) } as *mut CaptureState;
             if !cap_ptr.is_null() {
-                unsafe {
-                    (&mut *cap_ptr).placeholder = copy.capture_placeholder.clone();
-                    let _ = InvalidateRect(self.capture_edit_hwnd, None, false);
-                }
+                let state = unsafe { &mut *cap_ptr };
+                state.placeholder = copy.capture_placeholder.clone();
+                state.hint_default = copy.capture_hint.clone();
+                state.voice_recording_text = copy.capture_voice_recording.clone();
+                state.voice_btn_start_text = copy.capture_voice_button.clone();
+                state.voice_btn_stop_text = copy.capture_voice_stop_button.clone();
+                let recording = state.voice_recorder.is_some();
+                state.apply_voice_ui(recording);
+                let _ = unsafe { InvalidateRect(self.capture_edit_hwnd, None, false) };
+            } else {
+                set_hwnd_text(self.capture_hint_hwnd, &copy.capture_hint);
+                set_hwnd_text(self.capture_voice_btn_hwnd, &copy.capture_voice_button);
             }
-            set_hwnd_text(self.capture_hint_hwnd, &copy.capture_hint);
             set_hwnd_text(self.nudge_hwnd, &copy.nudge_title);
             set_hwnd_text(self.nudge_label_hwnd, &copy.nudge_short_break);
             set_hwnd_text(self.nudge_shrink_hwnd, &copy.nudge_shrink_step);

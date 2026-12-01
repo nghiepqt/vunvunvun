@@ -1,6 +1,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod activity;
+pub mod audio;
 pub mod dpi;
 pub mod error;
 pub mod hotkey;
@@ -24,6 +25,7 @@ pub use activity::{
     current_foreground_process_name, current_idle_seconds, current_unix_ms,
     extract_process_basename, process_diagnostics,
 };
+pub use audio::{RecordedAudio, VoiceCaptureStartError, VoiceRecorder};
 pub use dpi::{
     MonitorInfo, ScreenRect, compute_capture_rect, compute_nudge_rect, monitor_for_cursor,
     scale_dip,

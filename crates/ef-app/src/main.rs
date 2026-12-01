@@ -264,7 +264,9 @@ async fn main() {
         theme,
         copy: catalog.for_locale(locale).to_shell_copy(),
         capture_feedback,
+        temp_dir: paths.temp_dir.clone(),
         capture_hotkey: HotkeyBinding::default_capture(),
+        voice_hotkey: HotkeyBinding::default_voice_capture(),
         nudge_hotkey: HotkeyBinding::default_focus_nudge(),
         activity_paused: false,
         launch_at_login: ef_win32::get_launch_at_login(paths.is_packaged).is_enabled(),
@@ -291,6 +293,7 @@ async fn main() {
 
     let (ws_tx, mut ws_rx) = mpsc::channel(WORKSPACE_EVENT_CHANNEL_CAPACITY);
     let workspace = WorkspaceHost::new(paths.local_data_dir.join("webview2"), ws_tx);
+    let (voice_done_tx, mut voice_done_rx) = mpsc::channel(32);
 
     let mut controller = ShellController::new(
         db,
@@ -299,6 +302,7 @@ async fn main() {
         shell,
         workspace,
         activity,
+        voice_done_tx,
         profile_record.clone(),
         locale,
         theme,
@@ -345,6 +349,9 @@ async fn main() {
             }
             Some(ev) = ws_rx.recv() => {
                 controller.handle_workspace_event(ev).await;
+            }
+            Some(done) = voice_done_rx.recv() => {
+                controller.handle_voice_job_done(done).await;
             }
             _ = sample_interval.tick() => {
                 controller.record_activity_tick().await;

@@ -644,6 +644,13 @@ dependencies = [
 [[package]]
 name = "ef-sidecar"
 version = "0.1.0"
+dependencies = [
+ "ef-win32",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "ef-storage"

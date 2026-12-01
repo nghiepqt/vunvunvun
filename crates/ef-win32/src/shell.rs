@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::thread::JoinHandle;
 
 use tokio::sync::mpsc;
@@ -21,6 +22,7 @@ pub enum CaptureFeedbackStyle {
 #[derive(Debug, Clone)]
 pub enum ShellCommand {
     ShowCapture,
+    ShowVoiceCapture,
     ShowNudge {
         message: Option<String>,
     },
@@ -44,6 +46,7 @@ pub enum ShellEvent {
     TrayOpenWorkspace,
     TrayOpenSettings,
     TrayQuickCapture,
+    TrayVoiceCapture,
     TrayToggleActivityMonitoring,
     TrayToggleLaunchAtLogin,
     TrayExit,
@@ -62,6 +65,13 @@ pub enum ShellEvent {
         caption: Option<String>,
         images: Vec<CapturedImage>,
     },
+    CaptureVoiceSubmitted {
+        audio_path: PathBuf,
+        duration_ms: i64,
+    },
+    VoiceDegradedToText {
+        reason: String,
+    },
     CaptureDismissed,
     NudgeShown,
     NudgeFocusUnlocked,
@@ -76,7 +86,9 @@ pub struct NativeShellConfig {
     pub theme: ThemeId,
     pub copy: ShellCopy,
     pub capture_feedback: CaptureFeedbackStyle,
+    pub temp_dir: PathBuf,
     pub capture_hotkey: HotkeyBinding,
+    pub voice_hotkey: HotkeyBinding,
     pub nudge_hotkey: HotkeyBinding,
     pub activity_paused: bool,
     pub launch_at_login: bool,
@@ -130,6 +142,14 @@ impl NativeShell {
                     let _ = self
                         .stub_tx
                         .try_send(ShellEvent::CaptureShown { wake_latency_ms: 0 });
+                }
+                ShellCommand::ShowVoiceCapture => {
+                    let _ = self
+                        .stub_tx
+                        .try_send(ShellEvent::CaptureShown { wake_latency_ms: 0 });
+                    let _ = self.stub_tx.try_send(ShellEvent::VoiceDegradedToText {
+                        reason: "no_microphone".to_string(),
+                    });
                 }
                 ShellCommand::ShowNudge { .. } => {
                     let _ = self.stub_tx.try_send(ShellEvent::NudgeShown);
@@ -201,6 +221,7 @@ mod windows_impl {
         activity_paused: bool,
         launch_at_login: bool,
         capture_hotkey: HotkeyBinding,
+        voice_hotkey: HotkeyBinding,
         nudge_hotkey: HotkeyBinding,
         tray: Option<TrayIconHandle>,
         overlays: OverlayHost,
@@ -282,6 +303,7 @@ mod windows_impl {
         for cmd in commands {
             match cmd {
                 ShellCommand::ShowCapture => overlays.show_capture(),
+                ShellCommand::ShowVoiceCapture => overlays.show_capture_voice(),
                 ShellCommand::ShowNudge { message } => overlays.show_nudge(message.as_deref()),
                 ShellCommand::UnlockNudgeFocus => overlays.unlock_nudge_focus(),
                 ShellCommand::SetActivityPaused(paused) => {
@@ -319,6 +341,7 @@ mod windows_impl {
                         let prev = match kind {
                             HotkeyKind::Capture => state.capture_hotkey.clone(),
                             HotkeyKind::FocusNudge => state.nudge_hotkey.clone(),
+                            HotkeyKind::VoiceCapture => state.voice_hotkey.clone(),
                         };
                         Some((prev, state.event_tx.clone()))
                     });
@@ -335,6 +358,9 @@ mod windows_impl {
                                             }
                                             HotkeyKind::FocusNudge => {
                                                 state.nudge_hotkey = accepted.clone();
+                                            }
+                                            HotkeyKind::VoiceCapture => {
+                                                state.voice_hotkey = accepted.clone();
                                             }
                                         }
                                     }
@@ -384,6 +410,7 @@ mod windows_impl {
                     match kind {
                         HotkeyKind::Capture => overlays.show_capture(),
                         HotkeyKind::FocusNudge => overlays.unlock_nudge_focus(),
+                        HotkeyKind::VoiceCapture => overlays.show_capture_voice(),
                     }
                     let _ = event_tx.try_send(ShellEvent::HotkeyPressed(kind));
                 }
@@ -432,6 +459,7 @@ mod windows_impl {
                         state.activity_paused,
                         state.launch_at_login,
                         state.capture_hotkey.clone(),
+                        state.voice_hotkey.clone(),
                         state.overlays,
                         state.event_tx.clone(),
                     ))
@@ -442,6 +470,7 @@ mod windows_impl {
                     activity_paused,
                     launch_at_login,
                     capture_hotkey,
+                    voice_hotkey,
                     overlays,
                     tx,
                 )) = menu_ctx
@@ -453,6 +482,7 @@ mod windows_impl {
                         activity_paused,
                         launch_at_login,
                         &capture_hotkey,
+                        &voice_hotkey,
                     );
                     drop(_menu_guard);
                     if let Some(cmd_id) = chosen {
@@ -463,6 +493,10 @@ mod windows_impl {
                             menu_ids::QUICK_CAPTURE => {
                                 overlays.show_capture();
                                 let _ = tx.try_send(ShellEvent::TrayQuickCapture);
+                            }
+                            menu_ids::QUICK_VOICE_CAPTURE => {
+                                overlays.show_capture_voice();
+                                let _ = tx.try_send(ShellEvent::TrayVoiceCapture);
                             }
                             menu_ids::TOGGLE_ACTIVITY => {
                                 let _ = tx.try_send(ShellEvent::TrayToggleActivityMonitoring);
@@ -522,6 +556,7 @@ mod windows_impl {
                 let taken = SHELL_STATE.with(|slot| slot.borrow_mut().take());
                 if let Some(mut state) = taken {
                     windows_hotkey::unregister(state.hwnd, HotkeyKind::Capture);
+                    windows_hotkey::unregister(state.hwnd, HotkeyKind::VoiceCapture);
                     windows_hotkey::unregister(state.hwnd, HotkeyKind::FocusNudge);
                     state.tray.take();
                     state.overlays.destroy();
@@ -606,6 +641,7 @@ mod windows_impl {
             config.theme,
             &config.copy,
             config.capture_feedback,
+            config.temp_dir,
             event_tx.clone(),
         ) {
             Ok(o) => o,
@@ -632,6 +668,12 @@ mod windows_impl {
             kind: HotkeyKind::FocusNudge,
             result: nudge_reg,
         });
+        let voice_reg =
+            windows_hotkey::register(hwnd, HotkeyKind::VoiceCapture, &config.voice_hotkey);
+        let _ = event_tx.try_send(ShellEvent::HotkeyRegistration {
+            kind: HotkeyKind::VoiceCapture,
+            result: voice_reg,
+        });
 
         let wakeup_w: Vec<u16> = config
             .wakeup_message_name
@@ -655,6 +697,7 @@ mod windows_impl {
                 activity_paused: config.activity_paused,
                 launch_at_login: config.launch_at_login,
                 capture_hotkey: config.capture_hotkey,
+                voice_hotkey: config.voice_hotkey,
                 nudge_hotkey: config.nudge_hotkey,
                 tray: Some(tray),
                 overlays,
@@ -708,7 +751,9 @@ mod tests {
                 theme: ThemeId::StandardLight,
                 copy: ShellCopy::default(),
                 capture_feedback: CaptureFeedbackStyle::BorderPulse,
+                temp_dir: std::env::temp_dir(),
                 capture_hotkey: HotkeyBinding::default_capture(),
+                voice_hotkey: HotkeyBinding::default_voice_capture(),
                 nudge_hotkey: HotkeyBinding::default_focus_nudge(),
                 activity_paused: false,
                 launch_at_login: false,

@@ -41,7 +41,7 @@ impl Default for MonitorInfo {
 }
 
 pub const CAPTURE_WIDTH_DIP: i32 = 640;
-pub const CAPTURE_HEIGHT_DIP: i32 = 136;
+pub const CAPTURE_HEIGHT_DIP: i32 = 148;
 pub const NUDGE_WIDTH_DIP: i32 = 380;
 pub const NUDGE_HEIGHT_DIP: i32 = 140;
 pub const NUDGE_MARGIN_DIP: i32 = 20;

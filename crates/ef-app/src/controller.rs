@@ -1,7 +1,8 @@
 use ef_core::{Affect, UserProfileRecord};
+use ef_sidecar::WhisperConfig;
 use ef_storage::{
-    ActivitySampleRepository, Database, InboxAttachmentRepository, InboxRepository,
-    UserProfileRepository, current_unix_ms,
+    ActivitySampleRepository, Database, InboxAttachmentRepository, InboxAudioRepository,
+    InboxRepository, UserProfileRepository, current_unix_ms,
 };
 use ef_win32::{
     ActivityEvent, ActivityMonitor, AppPaths, HotkeyBinding, HotkeyKind, HotkeyRegistrationResult,
@@ -9,6 +10,7 @@ use ef_win32::{
     ToastResult, current_foreground_process_name, current_idle_seconds, get_launch_at_login,
     process_diagnostics, set_launch_at_login, show_toast_best_effort,
 };
+use tokio::sync::mpsc;
 
 use crate::capture;
 use crate::i18n::{I18nCatalog, Locale};
@@ -18,11 +20,16 @@ use crate::ipc::{
 };
 use crate::workspace_host::{WorkspaceEvent, WorkspaceHost};
 
+pub struct VoiceJobDone {
+    pub result: Result<capture::VoiceCaptureOutcome, String>,
+}
+
 pub struct ShellController {
     db: Database,
     activity_repo: ActivitySampleRepository,
     inbox_repo: InboxRepository,
     attachment_repo: InboxAttachmentRepository,
+    audio_repo: InboxAudioRepository,
     #[allow(dead_code)]
     profile_repo: UserProfileRepository,
     profile_record: UserProfileRecord,
@@ -31,13 +38,16 @@ pub struct ShellController {
     shell: NativeShell,
     workspace: WorkspaceHost,
     activity: ActivityMonitor,
+    voice_done_tx: mpsc::Sender<VoiceJobDone>,
     route: WorkspaceRoute,
     locale: Locale,
     theme: ThemeId,
     activity_paused: bool,
     session_locked: bool,
     launch_at_login: LaunchAtLoginState,
+    retain_voice_audio: bool,
     capture_hotkey: HotkeyBinding,
+    voice_hotkey: HotkeyBinding,
     nudge_hotkey: HotkeyBinding,
     hotkey_conflicts: Vec<HotkeyConflictNotice>,
     last_capture_preview: Option<String>,
@@ -57,6 +67,7 @@ impl ShellController {
         shell: NativeShell,
         workspace: WorkspaceHost,
         activity: ActivityMonitor,
+        voice_done_tx: mpsc::Sender<VoiceJobDone>,
         profile_record: UserProfileRecord,
         locale: Locale,
         theme: ThemeId,
@@ -65,6 +76,7 @@ impl ShellController {
         let activity_repo = ActivitySampleRepository::new(db.clone());
         let inbox_repo = InboxRepository::new(db.clone());
         let attachment_repo = InboxAttachmentRepository::new(db.clone());
+        let audio_repo = InboxAudioRepository::new(db.clone());
         let profile_repo = UserProfileRepository::new(db.clone());
         let launch_at_login = get_launch_at_login(paths.is_packaged);
         let initial_proc = current_foreground_process_name()
@@ -76,6 +88,7 @@ impl ShellController {
             activity_repo,
             inbox_repo,
             attachment_repo,
+            audio_repo,
             profile_repo,
             profile_record,
             paths,
@@ -83,13 +96,16 @@ impl ShellController {
             shell,
             workspace,
             activity,
+            voice_done_tx,
             route: WorkspaceRoute::Workspace,
             locale,
             theme,
             activity_paused: false,
             session_locked: false,
             launch_at_login,
+            retain_voice_audio: false,
             capture_hotkey: HotkeyBinding::default_capture(),
+            voice_hotkey: HotkeyBinding::default_voice_capture(),
             nudge_hotkey: HotkeyBinding::default_focus_nudge(),
             hotkey_conflicts: Vec::new(),
             last_capture_preview: None,
@@ -133,7 +149,7 @@ impl ShellController {
                 self.open_workspace(WorkspaceRoute::Settings);
                 self.push_state().await;
             }
-            ShellEvent::TrayQuickCapture => {
+            ShellEvent::TrayQuickCapture | ShellEvent::TrayVoiceCapture => {
                 self.status_message = None;
             }
             ShellEvent::TrayToggleActivityMonitoring => {
@@ -236,6 +252,54 @@ impl ShellController {
                 }
                 self.push_state().await;
             }
+            ShellEvent::CaptureVoiceSubmitted {
+                audio_path,
+                duration_ms,
+            } => {
+                let whisper_cfg = self.discover_whisper_config();
+                let has_model = whisper_cfg.is_some();
+                let inbox_repo = self.inbox_repo.clone();
+                let audio_repo = self.audio_repo.clone();
+                let retain_audio = self.retain_voice_audio;
+                let fallback_label = self
+                    .catalog
+                    .for_locale(self.locale)
+                    .capture
+                    .voice_saved_minimal
+                    .clone();
+                let tx = self.voice_done_tx.clone();
+
+                tokio::spawn(async move {
+                    let result = capture::persist_voice_capture(
+                        &inbox_repo,
+                        &audio_repo,
+                        whisper_cfg,
+                        audio_path,
+                        duration_ms,
+                        retain_audio,
+                        fallback_label,
+                    )
+                    .await;
+                    let _ = tx.send(VoiceJobDone { result }).await;
+                });
+
+                self.status_message =
+                    if has_model && self.profile_record.profile.affect != Affect::Minimal {
+                        Some(
+                            self.catalog
+                                .for_locale(self.locale)
+                                .capture
+                                .voice_transcribing
+                                .clone(),
+                        )
+                    } else {
+                        None
+                    };
+                self.push_state().await;
+            }
+            ShellEvent::VoiceDegradedToText { reason } => {
+                tracing::info!(%reason, "Voice capture degraded silently to text input");
+            }
             ShellEvent::CaptureDismissed => {}
             ShellEvent::NudgeShown => {
                 if self.spike_w2_probe {
@@ -327,6 +391,9 @@ impl ShellController {
             IpcRequest::TriggerCapture => {
                 let _ = self.shell.send(ShellCommand::ShowCapture);
             }
+            IpcRequest::TriggerVoiceCapture => {
+                let _ = self.shell.send(ShellCommand::ShowVoiceCapture);
+            }
             IpcRequest::ShowTestNudge => {
                 let msg = self
                     .catalog
@@ -344,6 +411,10 @@ impl ShellController {
             }
             IpcRequest::SetLaunchAtLogin { enabled } => {
                 self.apply_launch_at_login(enabled);
+                self.push_state().await;
+            }
+            IpcRequest::SetRetainVoiceAudio { retain } => {
+                self.retain_voice_audio = retain;
                 self.push_state().await;
             }
             IpcRequest::RebindHotkey { kind, binding } => match binding.parse::<HotkeyBinding>() {
@@ -409,6 +480,7 @@ impl ShellController {
             })
             .collect();
         let inbox_count = self.inbox_repo.count_active().await.unwrap_or(0);
+        let voice_model_ready = self.discover_whisper_config().is_some();
         let diag = process_diagnostics();
         let working_set_mb_tenths = (diag.working_set_mb() * 10.0).round().max(0.0) as u64;
 
@@ -420,7 +492,10 @@ impl ShellController {
             activity_paused: self.activity_paused,
             session_locked: self.session_locked,
             launch_at_login: self.launch_at_login,
+            retain_voice_audio: self.retain_voice_audio,
+            voice_model_ready,
             capture_hotkey: self.capture_hotkey.to_string(),
+            voice_hotkey: self.voice_hotkey.to_string(),
             nudge_hotkey: self.nudge_hotkey.to_string(),
             hotkey_conflicts: self.hotkey_conflicts.clone(),
             inbox_count,
@@ -431,6 +506,55 @@ impl ShellController {
             status_message: self.status_message.clone(),
             strings: self.catalog.for_locale(self.locale).clone(),
         }
+    }
+
+    pub async fn handle_voice_job_done(&mut self, done: VoiceJobDone) {
+        match done.result {
+            Ok(outcome) => {
+                tracing::info!(
+                    inbox_id = %outcome.inbox_id,
+                    transcribed = outcome.transcribed,
+                    audio_retained = outcome.audio_retained,
+                    "F1 voice capture persisted to inbox via OpLog"
+                );
+                self.last_capture_preview = Some(outcome.raw_text.chars().take(120).collect());
+                self.status_message = if self.profile_record.profile.affect == Affect::Minimal {
+                    None
+                } else if outcome.transcribed {
+                    Some(
+                        self.catalog
+                            .for_locale(self.locale)
+                            .capture
+                            .voice_saved_minimal
+                            .clone(),
+                    )
+                } else {
+                    Some(
+                        self.catalog
+                            .for_locale(self.locale)
+                            .capture
+                            .voice_model_missing
+                            .clone(),
+                    )
+                };
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "Failed to persist voice capture");
+                self.status_message = Some(err);
+            }
+        }
+        self.push_state().await;
+    }
+
+    fn discover_whisper_config(&self) -> Option<WhisperConfig> {
+        let lang = match self.locale {
+            Locale::En => "en",
+            Locale::Vi => "vi",
+        };
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+        WhisperConfig::discover(&self.paths.models_dir, exe_dir.as_deref(), lang)
     }
 
     pub async fn shutdown(self) {
@@ -468,6 +592,7 @@ impl ShellController {
             HotkeyRegistrationResult::Registered(binding) => {
                 match kind {
                     HotkeyKind::Capture => self.capture_hotkey = binding,
+                    HotkeyKind::VoiceCapture => self.voice_hotkey = binding,
                     HotkeyKind::FocusNudge => self.nudge_hotkey = binding,
                 }
                 self.status_message = Some(
@@ -540,7 +665,9 @@ mod tests {
     use super::*;
     use crate::workspace_host::WORKSPACE_EVENT_CHANNEL_CAPACITY;
 
-    async fn make_test_controller_with_dir(temp_root: Option<&std::path::Path>) -> ShellController {
+    async fn make_test_controller_full(
+        temp_root: Option<&std::path::Path>,
+    ) -> (ShellController, mpsc::Receiver<VoiceJobDone>) {
         let db = Database::open_in_memory().expect("open in-memory db");
         let profile_record = UserProfileRepository::new(db.clone())
             .get_or_init()
@@ -562,7 +689,9 @@ mod tests {
                 theme: ThemeId::StandardLight,
                 copy,
                 capture_feedback: CaptureFeedbackStyle::BorderPulse,
+                temp_dir: paths.temp_dir.clone(),
                 capture_hotkey: HotkeyBinding::default_capture(),
+                voice_hotkey: HotkeyBinding::default_voice_capture(),
                 nudge_hotkey: HotkeyBinding::default_focus_nudge(),
                 activity_paused: false,
                 launch_at_login: false,
@@ -576,19 +705,27 @@ mod tests {
         let workspace = WorkspaceHost::new(paths.local_data_dir.join("webview2-test"), ws_tx);
         let (act_tx, _act_rx) = mpsc::channel(ACTIVITY_EVENT_CHANNEL_CAPACITY);
         let activity = ActivityMonitor::start(act_tx).expect("start activity");
+        let (voice_done_tx, voice_done_rx) = mpsc::channel(16);
 
-        ShellController::new(
+        let ctrl = ShellController::new(
             db,
             paths,
             catalog,
             shell,
             workspace,
             activity,
+            voice_done_tx,
             profile_record,
             Locale::En,
             ThemeId::StandardLight,
             false,
-        )
+        );
+        (ctrl, voice_done_rx)
+    }
+
+    async fn make_test_controller_with_dir(temp_root: Option<&std::path::Path>) -> ShellController {
+        let (ctrl, _voice_rx) = make_test_controller_full(temp_root).await;
+        ctrl
     }
 
     async fn make_test_controller() -> ShellController {
@@ -816,6 +953,44 @@ mod tests {
         assert_eq!(snap.locale, Locale::Vi);
         assert_eq!(snap.status_message.as_deref(), Some("transient"));
 
+        ctrl.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn voice_degraded_to_text_event_does_not_raise_error_status() {
+        let (mut ctrl, _voice_rx) = make_test_controller_full(None).await;
+        ctrl.handle_shell_event(ShellEvent::VoiceDegradedToText {
+            reason: "microphone permission denied".to_string(),
+        })
+        .await;
+        let snap = ctrl.build_snapshot().await;
+        assert_eq!(snap.status_message, None);
+        ctrl.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn voice_capture_submitted_persists_offline_and_updates_inbox_count() {
+        let dir = TempDir::new().expect("tempdir");
+        let (mut ctrl, mut voice_rx) = make_test_controller_full(Some(dir.path())).await;
+        let wav_path = dir.path().join("temp").join("voice-1.wav");
+        std::fs::create_dir_all(wav_path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&wav_path, b"RIFF0000WAVE").expect("write wav");
+
+        ctrl.handle_shell_event(ShellEvent::CaptureVoiceSubmitted {
+            audio_path: wav_path.clone(),
+            duration_ms: 1_500,
+        })
+        .await;
+
+        let done = tokio::time::timeout(std::time::Duration::from_secs(5), voice_rx.recv())
+            .await
+            .expect("voice job timeout")
+            .expect("voice job channel open");
+        ctrl.handle_voice_job_done(done).await;
+
+        let snap = ctrl.build_snapshot().await;
+        assert_eq!(snap.inbox_count, 1);
+        assert!(wav_path.is_file());
         ctrl.shutdown().await;
     }
 }
