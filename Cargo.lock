@@ -571,11 +571,14 @@ dependencies = [
  "ef-win32",
  "serde",
  "serde_json",
+ "sha2",
  "tao",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "uuid",
  "winresource",
  "wry",
 ]
@@ -641,6 +644,13 @@ dependencies = [
 [[package]]
 name = "ef-sidecar"
 version = "0.1.0"
+dependencies = [
+ "ef-win32",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "ef-storage"
@@ -668,6 +678,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlite-vec",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

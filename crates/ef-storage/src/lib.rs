@@ -10,7 +10,8 @@ pub use error::{EMBEDDING_DIM, StorageError};
 pub use migrations::run_migrations;
 pub use repos::{
     ActivitySample, ActivitySampleRepository, CreateNoteInput, CreateTaskInput, EnergyReport,
-    EnergyReportRepository, Fragment, FragmentRepository, InboxAudioRecord, InboxAudioRepository,
-    InboxRepository, LlmTelemetryRepository, MlStateRepository, NoteRepository, NudgeRepository,
-    ProjectRepository, TaskRepository, TranscriptRepository, UserProfileRepository,
+    EnergyReportRepository, Fragment, FragmentRepository, InboxAttachmentRecord,
+    InboxAttachmentRepository, InboxAudioRecord, InboxAudioRepository, InboxRepository,
+    LlmTelemetryRepository, MlStateRepository, NoteRepository, NudgeRepository, ProjectRepository,
+    TaskRepository, TranscriptRepository, UserProfileRepository,
 };

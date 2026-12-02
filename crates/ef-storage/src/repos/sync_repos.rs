@@ -185,10 +185,10 @@ impl InboxRepository {
             .read(move |conn| {
                 let sql = if status_filter.is_some() {
                     "SELECT id, raw_text, source, status, created_at, processed_at, updated_at, deleted_at, device_id, hlc
-                     FROM inbox_item WHERE deleted_at IS NULL AND status = ?1 ORDER BY created_at DESC"
+                     FROM inbox_item WHERE deleted_at IS NULL AND status = ?1 ORDER BY created_at DESC, id DESC"
                 } else {
                     "SELECT id, raw_text, source, status, created_at, processed_at, updated_at, deleted_at, device_id, hlc
-                     FROM inbox_item WHERE deleted_at IS NULL ORDER BY created_at DESC"
+                     FROM inbox_item WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC"
                 };
                 let mut stmt = conn.prepare(sql)?;
                 let mut out = Vec::new();
@@ -240,6 +240,47 @@ impl InboxRepository {
             })
             .await?;
         Ok(())
+    }
+
+    pub async fn restore(&self, id: Uuid) -> Result<(), StorageError> {
+        self.db
+            .apply_sync(SyncMutation::Restore {
+                entity_type: EntityType::InboxItem,
+                entity_id: id,
+            })
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_deleted(&self, limit: usize) -> Result<Vec<InboxItem>, StorageError> {
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.db
+            .read(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, raw_text, source, status, created_at, processed_at, updated_at, deleted_at, device_id, hlc
+                     FROM inbox_item WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT ?1",
+                )?;
+                let mut rows = stmt.query(params![limit_i64])?;
+                let mut out = Vec::new();
+                while let Some(row) = rows.next()? {
+                    out.push(map_inbox_row(row)?);
+                }
+                Ok(out)
+            })
+            .await
+    }
+
+    pub async fn count_active(&self) -> Result<u64, StorageError> {
+        self.db
+            .read(|conn| {
+                let count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM inbox_item WHERE deleted_at IS NULL",
+                    [],
+                    |row| row.get(0),
+                )?;
+                Ok(u64::try_from(count).unwrap_or(0))
+            })
+            .await
     }
 }
 

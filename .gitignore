@@ -59,3 +59,9 @@ resources/onnx/*.onnx
 resources/onnx/*.bin
 *.gguf
 test_win/
+
+# Local voice benchmark samples (never commit personal recordings)
+test_audio_vi/
+Voice-*/
+Voice-*.zip
+*.wav

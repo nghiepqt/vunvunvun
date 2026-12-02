@@ -1,6 +1,13 @@
 #![forbid(unsafe_code)]
 
+pub mod whisper;
+
 use std::path::PathBuf;
+
+pub use whisper::{
+    DEFAULT_WHISPER_MEMORY_LIMIT_MB, DEFAULT_WHISPER_TIMEOUT, WhisperConfig, WhisperError,
+    WhisperOutput, clean_whisper_transcript, compute_dynamic_audio_ctx, transcribe_wav,
+};
 
 pub const MAX_RESTART_ATTEMPTS: u8 = 3;
 

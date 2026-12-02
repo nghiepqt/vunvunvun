@@ -145,6 +145,19 @@ pub fn is_system_dark_mode() -> bool {
     }
 }
 
+/// Returns `true` when the OS reduced-motion setting disables client-area animations.
+#[must_use]
+pub fn is_reduced_motion_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        windows_impl::is_reduced_motion()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 #[cfg(windows)]
 pub(crate) mod windows_impl {
     use windows::Win32::Foundation::HWND;
@@ -158,9 +171,24 @@ pub(crate) mod windows_impl {
     };
     use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
     use windows::Win32::UI::WindowsAndMessaging::{
-        SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+        SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        SystemParametersInfoW,
     };
     use windows::core::PCWSTR;
+
+    pub(super) fn is_reduced_motion() -> bool {
+        let mut anim_enabled: i32 = 1;
+        // SAFETY: `anim_enabled` is a valid 4-byte `BOOL` output buffer for `SPI_GETCLIENTAREAANIMATION`.
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some((&raw mut anim_enabled).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        };
+        ok.is_ok() && anim_enabled == 0
+    }
 
     pub(super) fn is_high_contrast() -> bool {
         let mut hc = HIGHCONTRASTW {

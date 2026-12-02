@@ -7,6 +7,7 @@
     "tooltip": "Vun — sẵn sàng khi bạn muốn",
     "open_workspace": "Mở không gian làm việc",
     "capture": "Ghi nhanh",
+    "voice_capture": "Ghi nhanh bằng giọng nói",
     "pause_activity": "Tạm dừng theo dõi ngữ cảnh",
     "resume_activity": "Tiếp tục theo dõi ngữ cảnh",
     "launch_at_login": "Khởi động cùng Windows",
@@ -15,8 +16,15 @@
   },
   "capture": {
     "input_label": "Ô ghi nhanh ý nghĩ",
-    "hint": "Nhấn Enter để lưu vào hộp thư đến. Shift+Enter để xuống dòng. Esc để đóng.",
+    "placeholder": "Bạn đang nghĩ gì? Gõ nhanh hoặc dán ảnh...",
+    "hint": "Nhấn Enter để lưu. Shift+Enter xuống dòng. Ctrl+V hoặc kéo thả ảnh. Esc để đóng.",
     "saved_minimal": "Đã lưu vào hộp thư đến.",
+    "image_saved_minimal": "Đã lưu ảnh vào hộp thư đến.",
+    "voice_button": "Giọng nói (Ctrl+M)",
+    "voice_stop_button": "Lưu giọng nói (Enter)",
+    "voice_saved_minimal": "Đã lưu ghi âm vào hộp thư đến.",
+    "voice_transcribing": "Đang chuyển giọng nói thành văn bản ở nền...",
+    "voice_model_missing": "Đã lưu ghi âm cục bộ (cài thêm mô hình giọng nói cục bộ để chuyển thành chữ ngoại tuyến).",
     "voice_recording": "Đang lắng nghe. Hãy nói tự nhiên, hoặc nhấn Esc để hủy."
   },
   "nudge": {
@@ -28,6 +36,7 @@
   },
   "hotkey": {
     "capture_label": "Phím tắt ghi nhanh",
+    "voice_label": "Phím tắt ghi âm nhanh",
     "nudge_label": "Phím tắt mở khóa lời nhắc",
     "conflict_banner": "Phím tắt {binding} đang được ứng dụng khác sử dụng. Bạn có thể chọn phím tắt khác bên dưới.",
     "rebind_action": "Cập nhật phím tắt",
@@ -47,9 +56,14 @@
     "activity_status_locked": "Theo dõi ngữ cảnh tự tạm dừng khi màn hình đang khóa.",
     "launch_at_login_label": "Khởi động Vun thu gọn ở khay hệ thống khi đăng nhập",
     "launch_at_login_note": "Tắt theo mặc định. Bạn có thể thay đổi bất cứ lúc nào tại đây hoặc trong menu khay.",
+    "retain_voice_audio_label": "Giữ lại tệp âm thanh sau khi chuyển thành chữ",
+    "retain_voice_audio_note": "Tắt theo mặc định. Tệp âm thanh tạm sẽ tự xóa sau khi chuyển thành chữ.",
+    "voice_model_ready": "Nhận diện giọng nói cục bộ đã sẵn sàng.",
+    "voice_model_missing": "Chưa cài mô hình giọng nói cục bộ. Bản ghi âm vẫn được lưu cục bộ an toàn.",
     "theme_label": "Giao diện màu sắc",
     "locale_label": "Ngôn ngữ",
     "trigger_capture": "Mở ghi nhanh",
+    "trigger_voice_capture": "Ghi bằng giọng nói",
     "test_nudge": "Xem thử lời nhắc nhẹ",
     "recent_activity_label": "Số mẫu ngữ cảnh gần đây đã lưu cục bộ",
     "degraded_local_only": "Đang chạy ngoại tuyến với các tính năng cục bộ. Phân tích đám mây đang tạm dừng.",
@@ -62,5 +76,25 @@
   "toast": {
     "hotkey_conflict_title": "Phím tắt Vun đã được dùng",
     "hotkey_conflict_body": "Một ứng dụng khác đang dùng {binding}. Hãy mở Cài đặt để chọn phím tắt khác."
+  },
+  "inbox": {
+    "empty": "Hộp thư đến đang trống. Nhấn Ctrl+Shift+Space bất cứ lúc nào để ghi nhanh một ý nghĩ.",
+    "count_label": "{count} mục",
+    "delete_action": "Xóa",
+    "restore_action": "Khôi phục",
+    "deleted_heading": "Đã xóa gần đây",
+    "deleted_notice": "Đã chuyển mục vào danh sách xóa gần đây.",
+    "restored_notice": "Đã khôi phục mục về hộp thư đến.",
+    "pending_consent_banner": "Có {count} mục đang chờ xác nhận cho phép phân tích đám mây. Ghi chú cục bộ vẫn được giữ nguyên tại đây.",
+    "dismiss_consent_banner": "Ẩn thông báo",
+    "source_hotkey": "Văn bản",
+    "source_voice": "Giọng nói",
+    "source_image": "Hình ảnh",
+    "source_mobile": "Di động",
+    "source_import": "Nhập vào",
+    "status_pending": "Đã lưu cục bộ",
+    "status_pending_consent": "Chờ xác nhận",
+    "status_structured": "Đã sắp xếp",
+    "status_discarded": "Đã bỏ qua"
   }
 }

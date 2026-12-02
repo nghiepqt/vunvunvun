@@ -1066,3 +1066,153 @@ proptest! {
         prop_assert_eq!(snap_a, snap_b);
     }
 }
+
+#[test]
+fn restore_clears_deleted_at_and_rejects_raw_set_field_on_deleted_at() {
+    let base = 1_700_000_000_000;
+    let inbox_id = Uuid::now_v7();
+    let mut conn = setup_conn();
+    let mut hlc = OpLog::init_hlc(&mut conn, base).expect("init hlc");
+    {
+        let mut oplog = OpLog::new(&mut conn, &mut hlc);
+
+        let err = oplog
+            .apply(
+                SyncMutation::SetField {
+                    entity_type: EntityType::InboxItem,
+                    entity_id: inbox_id,
+                    field: "deleted_at".to_string(),
+                    value_json: serde_json::Value::Null,
+                },
+                base,
+            )
+            .expect_err("raw SetField on deleted_at must be rejected");
+        assert!(matches!(err, OpLogError::InvalidValue(_)));
+
+        oplog
+            .apply(
+                SyncMutation::CreateInboxItem {
+                    id: inbox_id,
+                    raw_text: "Remember umbrella".to_string(),
+                    source: InboxSource::Hotkey,
+                },
+                base + 1,
+            )
+            .expect("create inbox item");
+        oplog
+            .apply(
+                SyncMutation::Delete {
+                    entity_type: EntityType::InboxItem,
+                    entity_id: inbox_id,
+                },
+                base + 2,
+            )
+            .expect("delete inbox item");
+    }
+
+    let snap_deleted = take_snapshot(&mut conn);
+    assert!(snap_deleted.inbox_items[0].7.is_some());
+
+    let restore_ops = {
+        let mut oplog = OpLog::new(&mut conn, &mut hlc);
+        oplog
+            .apply(
+                SyncMutation::Restore {
+                    entity_type: EntityType::InboxItem,
+                    entity_id: inbox_id,
+                },
+                base + 3,
+            )
+            .expect("restore inbox item")
+    };
+    assert_eq!(restore_ops.len(), 1);
+    assert_eq!(restore_ops[0].op, OpKind::Set);
+    assert_eq!(restore_ops[0].field.as_deref(), Some("deleted_at"));
+    assert_eq!(restore_ops[0].value, Some(serde_json::Value::Null));
+
+    let snap_restored = take_snapshot(&mut conn);
+    assert_eq!(snap_restored.inbox_items[0].7, None);
+    assert_eq!(snap_restored.inbox_items[0].1, "Remember umbrella");
+}
+
+#[test]
+fn exhaustive_permutations_inbox_create_delete_restore_and_status() {
+    let base = 1_700_000_000_000;
+    let inbox_id = Uuid::now_v7();
+
+    let mut conn_a = setup_conn();
+    let mut hlc_a = Hlc::new("dev-a", base, 0);
+    let mut log_a = OpLog::new(&mut conn_a, &mut hlc_a);
+
+    let mut conn_b = setup_conn();
+    let mut hlc_b = Hlc::new("dev-b", base, 0);
+    let mut log_b = OpLog::new(&mut conn_b, &mut hlc_b);
+
+    let mut ops = Vec::new();
+    ops.extend(
+        log_a
+            .apply(
+                SyncMutation::CreateInboxItem {
+                    id: inbox_id,
+                    raw_text: "Call dentist".to_string(),
+                    source: InboxSource::Hotkey,
+                },
+                base + 10,
+            )
+            .expect("create"),
+    );
+    ops.extend(
+        log_a
+            .apply(
+                SyncMutation::Delete {
+                    entity_type: EntityType::InboxItem,
+                    entity_id: inbox_id,
+                },
+                base + 20,
+            )
+            .expect("delete a"),
+    );
+    ops.extend(
+        log_b
+            .apply(
+                SyncMutation::Restore {
+                    entity_type: EntityType::InboxItem,
+                    entity_id: inbox_id,
+                },
+                base + 30,
+            )
+            .expect("restore b"),
+    );
+    ops.extend(
+        log_a
+            .apply(
+                SyncMutation::SetField {
+                    entity_type: EntityType::InboxItem,
+                    entity_id: inbox_id,
+                    field: "status".to_string(),
+                    value_json: json!("pending_consent"),
+                },
+                base + 35,
+            )
+            .expect("status a"),
+    );
+    ops.extend(
+        log_b
+            .apply(
+                SyncMutation::Delete {
+                    entity_type: EntityType::InboxItem,
+                    entity_id: inbox_id,
+                },
+                base + 40,
+            )
+            .expect("delete b later"),
+    );
+
+    assert_eq!(ops.len(), 5);
+    assert_all_permutations_converge(ops.clone(), base + 100);
+
+    let final_snap = replay_all(&ops, base + 100);
+    assert_eq!(final_snap.inbox_items.len(), 1);
+    assert!(final_snap.inbox_items[0].7.is_some());
+    assert_eq!(final_snap.inbox_items[0].3, "pending_consent");
+}

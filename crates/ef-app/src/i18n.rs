@@ -22,6 +22,7 @@ pub struct TrayCopy {
     pub tooltip: String,
     pub open_workspace: String,
     pub capture: String,
+    pub voice_capture: String,
     pub pause_activity: String,
     pub resume_activity: String,
     pub launch_at_login: String,
@@ -32,8 +33,15 @@ pub struct TrayCopy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureCopy {
     pub input_label: String,
+    pub placeholder: String,
     pub hint: String,
     pub saved_minimal: String,
+    pub image_saved_minimal: String,
+    pub voice_button: String,
+    pub voice_stop_button: String,
+    pub voice_saved_minimal: String,
+    pub voice_transcribing: String,
+    pub voice_model_missing: String,
     pub voice_recording: String,
 }
 
@@ -49,6 +57,7 @@ pub struct NudgeCopy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HotkeyCopy {
     pub capture_label: String,
+    pub voice_label: String,
     pub nudge_label: String,
     pub conflict_banner: String,
     pub rebind_action: String,
@@ -73,9 +82,14 @@ pub struct WorkspaceCopy {
     pub activity_status_locked: String,
     pub launch_at_login_label: String,
     pub launch_at_login_note: String,
+    pub retain_voice_audio_label: String,
+    pub retain_voice_audio_note: String,
+    pub voice_model_ready: String,
+    pub voice_model_missing: String,
     pub theme_label: String,
     pub locale_label: String,
     pub trigger_capture: String,
+    pub trigger_voice_capture: String,
     pub test_nudge: String,
     pub recent_activity_label: String,
     pub degraded_local_only: String,
@@ -95,6 +109,28 @@ pub struct ToastCopy {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxCopy {
+    pub empty: String,
+    pub count_label: String,
+    pub delete_action: String,
+    pub restore_action: String,
+    pub deleted_heading: String,
+    pub deleted_notice: String,
+    pub restored_notice: String,
+    pub pending_consent_banner: String,
+    pub dismiss_consent_banner: String,
+    pub source_hotkey: String,
+    pub source_voice: String,
+    pub source_image: String,
+    pub source_mobile: String,
+    pub source_import: String,
+    pub status_pending: String,
+    pub status_pending_consent: String,
+    pub status_structured: String,
+    pub status_discarded: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct I18nStrings {
     pub app: AppCopy,
     pub tray: TrayCopy,
@@ -104,6 +140,7 @@ pub struct I18nStrings {
     pub workspace: WorkspaceCopy,
     pub settings: SettingsCopy,
     pub toast: ToastCopy,
+    pub inbox: InboxCopy,
 }
 
 impl I18nStrings {
@@ -114,13 +151,18 @@ impl I18nStrings {
             tray_tooltip: self.tray.tooltip.clone(),
             tray_open_workspace: self.tray.open_workspace.clone(),
             tray_capture: self.tray.capture.clone(),
+            tray_voice_capture: self.tray.voice_capture.clone(),
             tray_pause_activity: self.tray.pause_activity.clone(),
             tray_resume_activity: self.tray.resume_activity.clone(),
             tray_launch_at_login: self.tray.launch_at_login.clone(),
             tray_settings: self.tray.settings.clone(),
             tray_exit: self.tray.exit.clone(),
             capture_input_label: self.capture.input_label.clone(),
+            capture_placeholder: self.capture.placeholder.clone(),
             capture_hint: self.capture.hint.clone(),
+            capture_voice_recording: self.capture.voice_recording.clone(),
+            capture_voice_button: self.capture.voice_button.clone(),
+            capture_voice_stop_button: self.capture.voice_stop_button.clone(),
             nudge_title: self.nudge.title.clone(),
             nudge_short_break: self.nudge.short_break.clone(),
             nudge_shrink_step: self.nudge.shrink_step.clone(),

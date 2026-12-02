@@ -5,13 +5,18 @@ pub struct ShellCopy {
     pub tray_tooltip: String,
     pub tray_open_workspace: String,
     pub tray_capture: String,
+    pub tray_voice_capture: String,
     pub tray_pause_activity: String,
     pub tray_resume_activity: String,
     pub tray_launch_at_login: String,
     pub tray_settings: String,
     pub tray_exit: String,
     pub capture_input_label: String,
+    pub capture_placeholder: String,
     pub capture_hint: String,
+    pub capture_voice_recording: String,
+    pub capture_voice_button: String,
+    pub capture_voice_stop_button: String,
     pub nudge_title: String,
     pub nudge_short_break: String,
     pub nudge_shrink_step: String,
@@ -26,13 +31,20 @@ impl Default for ShellCopy {
             tray_tooltip: "Vun".to_string(),
             tray_open_workspace: "Open workspace".to_string(),
             tray_capture: "Quick capture".to_string(),
+            tray_voice_capture: "Quick voice capture".to_string(),
             tray_pause_activity: "Pause activity sensing".to_string(),
             tray_resume_activity: "Resume activity sensing".to_string(),
             tray_launch_at_login: "Launch at login".to_string(),
             tray_settings: "Settings".to_string(),
             tray_exit: "Exit".to_string(),
             capture_input_label: "Capture thought".to_string(),
-            capture_hint: "Enter saves. Shift+Enter new line. Escape closes.".to_string(),
+            capture_placeholder: "What's on your mind? Type or paste an image...".to_string(),
+            capture_hint: "Enter saves. Shift+Enter new line. Ctrl+V or drop image. Escape closes."
+                .to_string(),
+            capture_voice_recording: "Listening. Speak naturally, or press Escape to cancel."
+                .to_string(),
+            capture_voice_button: "Voice (Ctrl+M)".to_string(),
+            capture_voice_stop_button: "Save voice (Enter)".to_string(),
             nudge_title: "A gentle check-in from Vun".to_string(),
             nudge_short_break: "A short break might help.".to_string(),
             nudge_shrink_step: "Break this step down further".to_string(),
@@ -51,6 +63,7 @@ pub(crate) mod menu_ids {
     pub const TOGGLE_LAUNCH_AT_LOGIN: u32 = 1004;
     pub const OPEN_SETTINGS: u32 = 1005;
     pub const EXIT_APP: u32 = 1006;
+    pub const QUICK_VOICE_CAPTURE: u32 = 1007;
 }
 
 #[cfg(windows)]
@@ -137,6 +150,7 @@ pub(crate) mod windows_tray {
         activity_paused: bool,
         launch_at_login: bool,
         capture_hotkey: &HotkeyBinding,
+        voice_hotkey: &HotkeyBinding,
     ) -> Option<u32> {
         // SAFETY: Creating a transient Win32 popup menu.
         let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
@@ -159,6 +173,8 @@ pub(crate) mod windows_tray {
         append_str(menu_ids::OPEN_WORKSPACE, &copy.tray_open_workspace, false);
         let capture_label = format!("{} ({capture_hotkey})", copy.tray_capture);
         append_str(menu_ids::QUICK_CAPTURE, &capture_label, false);
+        let voice_label = format!("{} ({voice_hotkey})", copy.tray_voice_capture);
+        append_str(menu_ids::QUICK_VOICE_CAPTURE, &voice_label, false);
 
         let activity_label = if activity_paused {
             &copy.tray_resume_activity

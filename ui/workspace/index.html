@@ -16,6 +16,9 @@
         <button id="btn-quick-capture" type="button" class="btn btn-primary">
           Open quick capture
         </button>
+        <button id="btn-voice-capture" type="button" class="btn btn-secondary">
+          Voice capture
+        </button>
         <button id="btn-test-nudge" type="button" class="btn btn-secondary">
           Preview gentle check-in
         </button>
@@ -53,8 +56,35 @@
       </section>
 
       <section class="block block-inbox" aria-labelledby="heading-inbox">
-        <h2 id="heading-inbox">Inbox</h2>
-        <p id="inbox-stub-note" class="muted-text"></p>
+        <div class="inbox-header">
+          <h2 id="heading-inbox">Inbox</h2>
+          <span id="inbox-count-badge" class="inbox-badge">0 items</span>
+        </div>
+
+        <div
+          id="inbox-consent-banner"
+          class="inbox-consent-banner"
+          role="region"
+          aria-labelledby="inbox-consent-text"
+          hidden
+        >
+          <p id="inbox-consent-text" class="muted-text"></p>
+          <button
+            id="btn-dismiss-consent-banner"
+            type="button"
+            class="btn btn-secondary btn-compact"
+          >
+            Dismiss
+          </button>
+        </div>
+
+        <p id="inbox-empty-note" class="muted-text"></p>
+        <ul id="inbox-list" class="inbox-list" aria-live="polite"></ul>
+
+        <details id="inbox-deleted-section" class="inbox-deleted-section" hidden>
+          <summary id="inbox-deleted-heading">Recently deleted</summary>
+          <ul id="inbox-deleted-list" class="inbox-list inbox-deleted-list"></ul>
+        </details>
       </section>
 
       <section class="block block-parked" aria-labelledby="heading-parked">
@@ -89,6 +119,13 @@
           </label>
           <p id="note-launch-at-login" class="muted-text"></p>
 
+          <label class="checkbox-row" for="chk-retain-voice-audio">
+            <input id="chk-retain-voice-audio" type="checkbox" />
+            <span id="label-retain-voice-audio">Keep recorded voice audio after transcription</span>
+          </label>
+          <p id="note-retain-voice-audio" class="muted-text"></p>
+          <p id="voice-model-status" class="muted-text"></p>
+
           <div class="field-row">
             <label id="label-theme" for="select-theme">Appearance theme</label>
             <select id="select-theme">
@@ -117,6 +154,18 @@
             <div class="hotkey-input-row">
               <input id="input-capture-hotkey" type="text" value="Ctrl+Shift+Space" />
               <button id="btn-rebind-capture" type="submit" class="btn btn-secondary">
+                Update shortcut
+              </button>
+            </div>
+          </form>
+
+          <form id="form-voice-hotkey" class="hotkey-form">
+            <label id="label-voice-hotkey" for="input-voice-hotkey">
+              Voice capture shortcut
+            </label>
+            <div class="hotkey-input-row">
+              <input id="input-voice-hotkey" type="text" value="Ctrl+Alt+Space" />
+              <button id="btn-rebind-voice" type="submit" class="btn btn-secondary">
                 Update shortcut
               </button>
             </div>

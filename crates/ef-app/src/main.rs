@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod capture;
 mod controller;
 mod i18n;
 mod ipc;
+mod queue;
 mod workspace_host;
 
 use std::fs::OpenOptions;
@@ -11,19 +13,18 @@ use std::io::Write as _;
 use std::time::{Duration, Instant};
 
 use ef_ai::Router;
-use ef_core::UserProfile;
 use ef_ml::EMBEDDING_DIM;
 use ef_oplog::EntityType;
 use ef_prompts::STRUCTURE_PROMPT_V1;
 use ef_protocol::FeatureId;
 use ef_sidecar::SidecarSupervisor;
-use ef_storage::Database;
+use ef_storage::{Database, UserProfileRepository};
 use ef_win32::{
     ACTIVITY_EVENT_CHANNEL_CAPACITY, ActivityMonitor, DEFAULT_SINGLE_INSTANCE_MUTEX,
     DEFAULT_WAKEUP_MESSAGE_NAME, DEFAULT_WAKEUP_WINDOW_CLASS, HotkeyBinding, JobObject,
     NativeShell, NativeShellConfig, SHELL_EVENT_CHANNEL_CAPACITY, SingleInstanceGuard,
-    SingleInstanceOutcome, ThemeId, current_unix_ms, get_or_create_db_key, is_system_dark_mode,
-    process_diagnostics, resolve_app_paths,
+    SingleInstanceOutcome, ThemeId, current_unix_ms, get_or_create_db_key,
+    is_reduced_motion_enabled, is_system_dark_mode, process_diagnostics, resolve_app_paths,
 };
 use serde::Serialize;
 use tokio::sync::mpsc;
@@ -233,6 +234,15 @@ async fn main() {
         }
     };
 
+    let profile_repo = UserProfileRepository::new(db.clone());
+    let profile_record = match profile_repo.get_or_init().await {
+        Ok(rec) => rec,
+        Err(err) => {
+            tracing::error!(error = %err, "Failed to load or initialize user_profile");
+            std::process::exit(1);
+        }
+    };
+
     let catalog = match I18nCatalog::load_embedded() {
         Ok(c) => c,
         Err(err) => {
@@ -247,12 +257,17 @@ async fn main() {
     } else {
         ThemeId::StandardLight
     };
+    let capture_feedback =
+        capture::resolve_capture_feedback(&profile_record.profile, is_reduced_motion_enabled());
 
     let (shell_tx, mut shell_rx) = mpsc::channel(SHELL_EVENT_CHANNEL_CAPACITY);
     let shell_cfg = NativeShellConfig {
         theme,
         copy: catalog.for_locale(locale).to_shell_copy(),
+        capture_feedback,
+        temp_dir: paths.temp_dir.clone(),
         capture_hotkey: HotkeyBinding::default_capture(),
+        voice_hotkey: HotkeyBinding::default_voice_capture(),
         nudge_hotkey: HotkeyBinding::default_focus_nudge(),
         activity_paused: false,
         launch_at_login: ef_win32::get_launch_at_login(paths.is_packaged).is_enabled(),
@@ -279,6 +294,8 @@ async fn main() {
 
     let (ws_tx, mut ws_rx) = mpsc::channel(WORKSPACE_EVENT_CHANNEL_CAPACITY);
     let workspace = WorkspaceHost::new(paths.local_data_dir.join("webview2"), ws_tx);
+    let (voice_done_tx, mut voice_done_rx) = mpsc::channel(32);
+    let (queue_tx, mut queue_rx) = mpsc::channel(32);
 
     let mut controller = ShellController::new(
         db,
@@ -287,12 +304,14 @@ async fn main() {
         shell,
         workspace,
         activity,
+        voice_done_tx,
+        queue_tx,
+        profile_record.clone(),
         locale,
         theme,
         opts.spike_w2_probe,
     );
 
-    let profile = UserProfile::default();
     let router = Router;
     let supervisor = SidecarSupervisor::new();
     let prompt_ver = router
@@ -302,7 +321,7 @@ async fn main() {
     tracing::info!(
         packaged = paths.is_packaged,
         local_dir = %paths.local_data_dir.display(),
-        cluster_id = %profile.cluster_id(),
+        cluster_id = %profile_record.cluster_id,
         embedding_dim = EMBEDDING_DIM,
         root_entity = EntityType::InboxItem.as_str(),
         ?prompt_ver,
@@ -333,6 +352,12 @@ async fn main() {
             }
             Some(ev) = ws_rx.recv() => {
                 controller.handle_workspace_event(ev).await;
+            }
+            Some(done) = voice_done_rx.recv() => {
+                controller.handle_voice_job_done(done).await;
+            }
+            Some(outcome) = queue_rx.recv() => {
+                controller.handle_queue_updated(outcome).await;
             }
             _ = sample_interval.tick() => {
                 controller.record_activity_tick().await;

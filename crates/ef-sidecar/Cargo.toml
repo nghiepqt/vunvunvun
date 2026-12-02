@@ -9,3 +9,10 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+ef-win32 = { path = "../ef-win32" }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
