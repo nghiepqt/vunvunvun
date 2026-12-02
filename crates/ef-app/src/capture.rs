@@ -233,8 +233,6 @@ pub async fn persist_voice_capture(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use ef_storage::Database;
     use tempfile::TempDir;
 
@@ -284,6 +282,7 @@ mod tests {
     #[cfg(unix)]
     fn make_mock_whisper_cfg(dir: &Path) -> WhisperConfig {
         use std::os::unix::fs::PermissionsExt as _;
+        use std::time::Duration;
 
         let script = dir.join("whisper-cli");
         let model = dir.join("ggml-phowhisper-medium.bin");
