@@ -803,6 +803,20 @@ pub(crate) mod windows_overlays {
                 state.cancel();
                 return LRESULT(0);
             }
+            if vk == VK_RETURN.0 {
+                state.toggle_voice_recording();
+                return LRESULT(0);
+            }
+            if vk == VK_M.0 {
+                // SAFETY: Ctrl+M toggles voice recording even when focus is on the Voice button.
+                let ctrl_down =
+                    (unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } as u16 & 0x8000) != 0;
+                let alt_down = (unsafe { GetKeyState(i32::from(VK_MENU.0)) } as u16 & 0x8000) != 0;
+                if ctrl_down && !alt_down {
+                    state.toggle_voice_recording();
+                    return LRESULT(0);
+                }
+            }
             if vk == VK_TAB.0 {
                 if !state.edit_hwnd.is_invalid() {
                     let _ = unsafe { SetFocus(state.edit_hwnd) };

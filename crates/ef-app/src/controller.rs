@@ -640,14 +640,10 @@ impl ShellController {
     }
 
     fn discover_whisper_config(&self) -> Option<WhisperConfig> {
-        let lang = match self.locale {
-            Locale::En => "en",
-            Locale::Vi => "vi",
-        };
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
-        WhisperConfig::discover(&self.paths.models_dir, exe_dir.as_deref(), lang)
+        WhisperConfig::discover(&self.paths.models_dir, exe_dir.as_deref(), "auto")
     }
 
     pub async fn shutdown(self) {

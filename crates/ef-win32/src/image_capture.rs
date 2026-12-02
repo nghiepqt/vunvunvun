@@ -385,7 +385,6 @@ fn write_png_chunk(out: &mut Vec<u8>, chunk_type: [u8; 4], data: &[u8]) {
 
 #[cfg(windows)]
 pub(crate) mod windows_clipboard {
-    use std::ffi::c_void;
     use std::path::PathBuf;
 
     use windows::Win32::Foundation::{HGLOBAL, HWND};
@@ -514,7 +513,7 @@ pub(crate) mod windows_clipboard {
         if unsafe { IsClipboardFormatAvailable(cf_hdrop) }.is_ok()
             && let Ok(handle) = unsafe { GetClipboardData(cf_hdrop) }
         {
-            let hdrop = HDROP(handle.0 as *mut c_void);
+            let hdrop = HDROP(handle.0);
             let images = extract_hdrop_images(hdrop);
             if !images.is_empty() {
                 return Some(images);

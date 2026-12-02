@@ -73,6 +73,18 @@ pub fn compute_dynamic_audio_ctx(duration_ms: i64) -> Option<u32> {
     if ctx >= 1500 { None } else { Some(ctx) }
 }
 
+/// Resolves the Whisper `--language` argument, honoring a non-empty `VUN_WHISPER_LANG` override.
+#[must_use]
+pub fn resolve_whisper_language(env_override: Option<&str>, fallback: &str) -> String {
+    if let Some(raw) = env_override {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    fallback.to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WhisperConfig {
     pub executable_path: PathBuf,
@@ -93,10 +105,12 @@ impl WhisperConfig {
         let executable_path = find_whisper_executable(models_dir, exe_dir)?;
         let model_path = find_whisper_model(models_dir)?;
         let (audio_ctx, dynamic_audio_ctx) = parse_whisper_audio_ctx_env();
+        let env_lang = std::env::var("VUN_WHISPER_LANG").ok();
+        let resolved_language = resolve_whisper_language(env_lang.as_deref(), language);
         Some(Self {
             executable_path,
             model_path,
-            language: language.to_string(),
+            language: resolved_language,
             threads: default_whisper_threads(),
             audio_ctx,
             dynamic_audio_ctx,
@@ -270,6 +284,11 @@ pub async fn transcribe_wav(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
 
     let child = cmd
         .spawn()
@@ -330,6 +349,14 @@ pub async fn transcribe_wav(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_whisper_language_prefers_non_empty_override_and_falls_back() {
+        assert_eq!(resolve_whisper_language(None, "auto"), "auto");
+        assert_eq!(resolve_whisper_language(Some(""), "auto"), "auto");
+        assert_eq!(resolve_whisper_language(Some("   "), "auto"), "auto");
+        assert_eq!(resolve_whisper_language(Some(" vi "), "auto"), "vi");
+    }
 
     #[test]
     fn clean_whisper_transcript_strips_blank_audio_and_normalizes_whitespace() {

@@ -72,7 +72,7 @@ Get-Content (Get-ChildItem $LogDir -Filter "vun.log.*" | Sort-Object LastWriteTi
   - **Đạt:** Cửa sổ F1 đóng ngay, chữ `"abc"` đi thẳng vào Notepad/VS Code, dữ liệu được lưu vào Inbox dưới 5 giây không hỏi thêm trường nào.
 - [ ] **Hủy bằng `Esc`:** Mở F1, gõ vài chữ, bấm `Esc` → F1 đóng lại, trả focus về app trước đó, Inbox **không** thêm mục nào.
 - [ ] **Tôn trọng `Affect::Minimal` / Reduced Motion:**
-  - Bật *Reduced Motion* trong Windows Accessibility (`Visual effects > Animation effects = Off`) → khi bấm `Enter` lưu ở F1, overlay đóng ngay tức thì, không toast, không âm thanh, không modal; khi tắt Reduced Motion (và `affect != minimal`), chỉ nháy viền nhấn nhẹ ~90 ms.
+  - Bật *Reduced Motion* trong Windows Accessibility (`Visual effects > Animation effects = Off`) hoặc `MotionLevel::None` → khi bấm `Enter` lưu ở F1, overlay đóng ngay tức thì (bỏ qua nhịp nháy viền ~90 ms); khi tắt Reduced Motion (và `motion != none`), chỉ nháy viền nhấn nhẹ ~90 ms. Riêng `Affect::Minimal` còn ẩn mọi thông báo trạng thái phụ (chỉ giữ viền pulse nhẹ nếu motion bật, không toast, không âm thanh, không modal).
 
 ---
 
@@ -80,15 +80,14 @@ Get-Content (Get-ChildItem $LogDir -Filter "vun.log.*" | Sort-Object LastWriteTi
 
 - [ ] **Dán ảnh chụp màn hình (`Win+Shift+S` / `CF_DIBV5` / `CF_PNG`):**
   1. Dùng `Win+Shift+S` chụp một vùng màn hình vào clipboard.
-  2. Mở F1 (`Ctrl+Shift+Space`) → bấm `Ctrl+V` (không cần gõ chữ hoặc có thể gõ chú thích ngắn ở ô nhập).
-  3. Bấm `Enter`.
-  4. **Đạt:** Tạo 1 mục `inbox_item` (`source = image`), ảnh được lưu thành `.png` hợp lệ trong `%LOCALAPPDATA%\EfAssistant-Dev\attachments\`. Mở file ảnh trong `attachments\` bằng Photos để kiểm tra màu sắc không bị đảo kênh đỏ/xanh hoặc lật ngược.
+  2. Mở F1 (`Ctrl+Shift+Space`) → (tùy chọn) gõ chú thích ngắn vào ô nhập **trước**, rồi bấm `Ctrl+V`.
+  3. **Đạt:** `Ctrl+V` khi có ảnh trên clipboard sẽ lưu và đóng F1 ngay lập tức (không cần bấm thêm `Enter`), tạo 1 mục `inbox_item` (`source = image`), ảnh được lưu thành `.png` hợp lệ trong `%LOCALAPPDATA%\EfAssistant-Dev\attachments\`. Mở file ảnh trong `attachments\` bằng Photos để kiểm tra màu sắc không bị đảo kênh đỏ/xanh hoặc lật ngược.
 - [ ] **Dán tệp ảnh từ File Explorer (`Ctrl+C` file `.png`/`.jpg` → `CF_HDROP`):**
-  1. Copy một hoặc nhiều file ảnh trong Explorer → mở F1 → `Ctrl+V` → `Enter`.
-  2. **Đạt:** Mỗi ảnh được sao lưu vào `attachments\` và tạo mục Inbox tương ứng.
+  1. Copy một hoặc nhiều file ảnh trong Explorer → mở F1 → `Ctrl+V`.
+  2. **Đạt:** F1 lưu ngay và đóng overlay; mỗi ảnh được sao lưu vào `attachments\` và tạo mục Inbox tương ứng.
 - [ ] **Kéo-thả tệp ảnh (`WM_DROPFILES`):**
-  1. Mở F1, kéo một file `.png`/`.jpg`/`.webp` từ Explorer thả thẳng vào cửa sổ F1.
-  2. Xác nhận F1 nhận ảnh ngay và lưu bình thường khi bấm `Enter` (hoặc tự lưu theo luồng capture ảnh), tệp không ảnh (`.txt`, `.exe`) bị bỏ qua an toàn không treo app.
+  1. Mở F1 (có thể gõ chú thích trước nếu muốn), kéo một file `.png`/`.jpg`/`.webp` từ Explorer thả thẳng vào cửa sổ F1.
+  2. Xác nhận F1 nhận ảnh, lưu ngay vào `attachments\` và đóng overlay; tệp không ảnh (`.txt`, `.exe`) bị bỏ qua an toàn không treo app.
 
 ---
 
@@ -114,13 +113,14 @@ Get-Content (Get-ChildItem $LogDir -Filter "vun.log.*" | Sort-Object LastWriteTi
 ### 4C. Đã cài `whisper-cli.exe` + `ggml-large-v3-turbo-q4_0.bin`
 1. Bật lại Micro; đặt `whisper-cli.exe` và `ggml-large-v3-turbo-q4_0.bin` vào `%LOCALAPPDATA%\EfAssistant-Dev\models\whisper\`.
 2. Khởi động lại Vun (mở Workspace để kiểm tra Settings hiển thị `Local voice transcription is ready.`).
-3. **Test cắt khoảng lặng & tốc độ:**
-   - Bấm `Ctrl+Alt+Space`, **chờ im lặng 2–3 giây**, nói rõ câu tiếng Việt pha tiếng Anh (ví dụ: `"Chiều nay họp team xong nhớ review PR và deploy lên staging trước năm giờ"`), **chờ thêm 2–3 giây rồi mới bấm `Enter`**.
-   - **Đạt:** Tổng thời gian từ lúc bấm `Enter` đến khi mục xuất hiện trong Inbox nhanh và ổn định (~2–5 giây tùy CPU); âm đầu & thanh điệu cuối không bị cụt (nhờ padding 200 ms ở hai đầu và `--beam-size 1 --best-of 1` + `--audio-ctx` co động).
+3. **Test cắt khoảng lặng, nhận diện đa ngôn ngữ (`--language auto`) & tốc độ:**
+   - Để nguyên giao diện tiếng Anh mặc định (`English`) hoặc chuyển sang `Tiếng Việt`, bấm `Ctrl+Alt+Space`, **chờ im lặng 2–3 giây**, nói rõ câu tiếng Việt pha tiếng Anh (ví dụ: `"Chiều nay họp team xong nhớ review PR và deploy lên staging trước năm giờ"`), **chờ thêm 2–3 giây rồi mới bấm `Enter`**.
+   - **Đạt:** Tổng thời gian từ lúc bấm `Enter` đến khi mục xuất hiện trong Inbox nhanh và ổn định (~2–5 giây tùy CPU); âm đầu & thanh điệu cuối không bị cụt (nhờ padding 200 ms ở hai đầu và `--beam-size 1 --best-of 1` + `--audio-ctx` co động); nhận diện được tiếng Việt dù UI đang để tiếng Anh và **không** nháy cửa sổ console đen khi `whisper-cli.exe` chạy.
 4. **Test xóa / giữ lại tệp WAV:**
    - Mặc định (`Keep recorded voice audio after transcription` đang **tắt**): sau khi chuyển chữ xong, kiểm tra `%LOCALAPPDATA%\EfAssistant-Dev\temp\` thấy file `voice-*.wav` **đã bị xóa**.
    - Bật checkbox `Keep recorded voice audio after transcription` trong Workspace Settings → ghi âm thêm 1 câu → kiểm tra `temp\voice-*.wav` **được giữ lại** sau khi transcribe.
 5. **Test tinh chỉnh bằng biến môi trường (tùy chọn):**
+   - `VUN_WHISPER_LANG=vi` (hoặc `en`): ép ngôn ngữ nhận diện thay cho `--language auto` mặc định.
    - `VUN_WHISPER_GREEDY=0`: tắt `--beam-size 1 --best-of 1` để quay lại beam search mặc định nếu muốn so sánh độ chính xác.
    - `VUN_WHISPER_AUDIO_CTX=0`: tắt tự co `--audio-ctx` động.
    - `VUN_WHISPER_THREADS=6`: ép số luồng CPU.
